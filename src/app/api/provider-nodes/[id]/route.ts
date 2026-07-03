@@ -73,7 +73,7 @@ async function reregisterMoonshotFetcher(
 
 type StandardNodeUpdate = {
   name: string;
-  prefix: string;
+  prefix?: string;
   apiType?: string;
   baseUrl: string;
   chatPath?: string;
@@ -88,6 +88,7 @@ type StandardNodeUpdate = {
 
 type StandardNodeRecord = {
   type?: string;
+  prefix?: string | null;
   customJsonConfig?: unknown;
   customHeaders?: unknown;
 };
@@ -116,6 +117,10 @@ async function updateStandardProviderNode(
     return NextResponse.json({ error: "Invalid OpenAI compatible API type" }, { status: 400 });
   }
 
+  // Prefix is optional in updateProviderNodeSchema: an omitted field keeps the
+  // stored prefix, an empty string clears it.
+  const resolvedPrefix = prefix === undefined ? (node.prefix ?? "") : prefix.trim();
+
   const sanitizedBaseUrl = sanitizeNodeBaseUrl(node.type, id, baseUrl.trim());
   const baseUrlError = validateProviderNodeBaseUrl(sanitizedBaseUrl);
   if (baseUrlError) return baseUrlError;
@@ -129,7 +134,7 @@ async function updateStandardProviderNode(
 
   const updates: Record<string, unknown> = {
     name: name.trim(),
-    prefix: prefix.trim(),
+    prefix: resolvedPrefix || null,
     baseUrl: sanitizedBaseUrl,
     chatPath: chatPath || null,
     modelsPath: isClaudeCodeCompatibleProvider(id) ? null : modelsPath || null,
@@ -150,9 +155,9 @@ async function updateStandardProviderNode(
   }
 
   const updated = await updateProviderNode(id, updates);
-  await reregisterMoonshotFetcher(updated, id, prefix.trim(), sanitizedBaseUrl);
+  await reregisterMoonshotFetcher(updated, id, resolvedPrefix, sanitizedBaseUrl);
   await syncNodeConnections(id, updated, {
-    prefix: prefix.trim(),
+    prefix: resolvedPrefix,
     baseUrl: sanitizedBaseUrl,
     apiType: node.type === "openai-compatible" ? apiType : undefined,
     customJsonConfig: customJsonNode.config,
@@ -255,7 +260,12 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     }
 
     if (node.type === SYSTEM_ONE_NODE_TYPE) {
-      return await updateSystemOneNode(request, id, validation.data);
+      // System One always needs a prefix (systemOneNodePrefixSchema); an omitted field keeps the
+      // stored one, an empty string is rejected by the System One validator.
+      return await updateSystemOneNode(request, id, {
+        ...validation.data,
+        prefix: validation.data.prefix ?? String(node.prefix ?? ""),
+      });
     }
 
     return await updateStandardProviderNode(id, node, validation.data);
