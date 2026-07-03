@@ -97,6 +97,7 @@ import {
   stampNativeResponsesPassthroughBody,
   connectionPreservesAgentMessageItems,
   redactPassthroughThinkingSignatures,
+  sanitizeClaudePassthroughThinkingBlocks,
   isClaudeCodeSemanticPassthroughRequest,
 } from "./chatCore/passthroughHelpers.ts";
 
@@ -114,6 +115,7 @@ export {
   shouldUseNativeCodexPassthrough,
   shouldUseNativeXaiResponsesPassthrough,
   redactPassthroughThinkingSignatures,
+  sanitizeClaudePassthroughThinkingBlocks,
   isClaudeCodeSemanticPassthroughRequest,
   buildStreamingResponseHeaders,
   stripStaleForwardingHeaders,
