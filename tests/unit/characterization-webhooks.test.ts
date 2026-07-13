@@ -118,6 +118,8 @@ test("surface: event catalogue (values ↔ descriptions)", () => {
       "provider.exhausted",
       "connection.auth_failed",
       "token.refresh_failed",
+      "usage.report",
+      "combo.switched",
       "test.ping",
     ]
   );
