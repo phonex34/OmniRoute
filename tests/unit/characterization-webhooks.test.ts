@@ -112,6 +112,8 @@ test("surface: event catalogue (values ↔ descriptions)", () => {
       "provider.reset_redeemed",
       "provider.exhausted",
       "token.refresh_failed",
+      "usage.report",
+      "combo.switched",
       "test.ping",
     ]
   );
