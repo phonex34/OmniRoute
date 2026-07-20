@@ -61,6 +61,8 @@ import {
   isStreamMaskingActive,
   resolvePiiGate,
 } from "./streamingPipeline.ts";
+import { codexOpaqueResponsesReplayStore } from "../../services/codexOpaqueResponsesReplayStore.ts";
+import type { CodexOpaqueResponsesReplayContext } from "./codexOpaqueResponsesReplayCapture.ts";
 import { scheduleStreamingQuotaShareConsumption } from "./streamingQuotaShare.ts";
 import { assembleStreamingResponseHeaders } from "./streamingResponseHeaders.ts";
 import { storeStreamingSemanticCacheResponse } from "./streamingSemanticCacheStore.ts";
@@ -80,7 +82,7 @@ import { calculateCost, calculateCostDetailed } from "@/lib/usage/costCalculator
 import { appendRequestLog, trackPendingRequest } from "@/lib/usageDb";
 import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
 import { isEmptyStreamSiblingRecoveryEnabled } from "../../services/streamRecovery.ts";
-import { getProviderCredentials } from "@/sse/services/auth";
+import { extractSessionAffinityKey, getProviderCredentials } from "@/sse/services/auth";
 import { resolveCredentialGate } from "@/lib/streamingCredentialTransform";
 import {
   runWithCodexResponseFence,
@@ -146,6 +148,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
     memorySettings,
     model,
     modelInfo,
+    nativeCodexPassthrough,
     onRequestSuccess,
     onStreamFailure: unfencedStreamFailure,
     pendingConnId,
@@ -923,6 +926,19 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
     credentialDisabledGuardrails: credentialGate.credentialDisabledGuardrails,
     piiDisabledGuardrails: piiGate.piiDisabledGuardrails,
   });
+  const codexOpaqueResponsesReplay: CodexOpaqueResponsesReplayContext | undefined =
+    provider === "codex" && targetFormat === FORMATS.OPENAI_RESPONSES && !nativeCodexPassthrough
+      ? (() => {
+          const sessionId = extractSessionAffinityKey(body, clientRawRequest?.headers);
+          return sessionId && !sessionId.startsWith("input:sha256:") && effectiveModel
+            ? {
+                model: effectiveModel,
+                sessionId,
+                store: (value) => codexOpaqueResponsesReplayStore.appendTurn(value),
+              }
+            : undefined;
+        })()
+      : undefined;
   const finalStream = assembleStreamingPipeline({
     providerResponse,
     transformStream,
@@ -949,6 +965,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       model,
       credentials
     ),
+    codexOpaqueResponsesReplay,
   });
   const clientFacingStream = wrapReadableStreamWithFinalize(finalStream, releaseTurnExecution);
 
