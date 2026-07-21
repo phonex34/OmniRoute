@@ -1,6 +1,6 @@
 // ── Webhook subscriptions ───────────────────────────────────────────────────
 
-export type WebhookKind = "slack" | "telegram" | "discord" | "custom";
+export type WebhookKind = "slack" | "telegram" | "discord" | "msteams" | "custom";
 
 export interface Webhook {
   id: string;
