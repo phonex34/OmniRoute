@@ -26,45 +26,6 @@ function isOlderThanStoredRead(connectionId: string, fetchedAt: string): boolean
   return Number.isFinite(stored) && stored > Date.parse(fetchedAt);
 }
 
-function servePreviousLimitsCache(
-  connectionId: string,
-  connection: ProviderConnectionLike,
-  usage: JsonRecord,
-  newCache: ProviderLimitsCacheEntry,
-  previous: ProviderLimitsCacheEntry
-): { connection: ProviderConnectionLike; usage: JsonRecord; cache: ProviderLimitsCacheEntry } {
-  if (previous.resetCreditRedemptionPending)
-    return { connection, usage: { ...previous }, cache: previous };
-  // Claude's banked count lives in the list-seeded memo (already on `usage` when known),
-  // so a cached count — e.g. from before a redeem — must not come back through here.
-  const isClaude = connection.provider === "claude";
-  const bankedResetCredits = isClaude ? newCache.bankedResetCredits : previous.bankedResetCredits;
-  let served = previous;
-  if (isClaude && previous.bankedResetCredits !== bankedResetCredits) {
-    const { bankedResetCredits: _cached, ...rest } = previous;
-    served = setProviderLimitsCache(
-      connectionId,
-      bankedResetCredits === undefined ? rest : { ...rest, bankedResetCredits }
-    );
-  }
-  const staleUsage: JsonRecord = {
-    ...usage,
-    quotas: previous.quotas,
-    modelQuotas: previous.modelQuotas,
-    plan: previous.plan ?? usage.plan ?? null,
-    bankedResetCredits,
-    paidCredits: previous.paidCredits,
-    resetCreditRedemptionAvailable: previous.resetCreditRedemptionAvailable,
-    billing: previous.billing,
-    message: null,
-    _stale: true,
-    _staleSince: previous.fetchedAt,
-    _staleReason: newCache.message,
-  };
-  if (bankedResetCredits === undefined) delete staleUsage.bankedResetCredits;
-  return { connection, usage: staleUsage, cache: served };
-}
-
 type PersistedLimits = {
   connection: ProviderConnectionLike;
   usage: JsonRecord;
@@ -122,7 +83,11 @@ export function persistMergedProviderLimitsCache(
   usage: JsonRecord,
   source: SyncSource,
   readStartedAt: string,
-  appServer?: { appServerBinding?: string; appServerAccountKey?: string }
+  appServer: { appServerBinding?: string; appServerAccountKey?: string },
+  serveFailedRead: (
+    newCache: ProviderLimitsCacheEntry,
+    previous: ProviderLimitsCacheEntry | null
+  ) => PersistedLimits | null
 ): { connection: ProviderConnectionLike; usage: JsonRecord; cache: ProviderLimitsCacheEntry } {
   const newCache = toProviderLimitsCacheEntry(
     usage,
@@ -133,8 +98,9 @@ export function persistMergedProviderLimitsCache(
   const cache = mergeProviderLimitsCacheEntry(connection.provider, newCache, previous);
 
   // Don't persist error-only entries (429 etc.) — would wipe prior good cache.
-  if (cache === previous && newCache.message) {
-    return servePreviousLimitsCache(connectionId, connection, usage, newCache, previous);
+  if (newCache.message && (!newCache.quotas || cache === previous)) {
+    const fallback = serveFailedRead(newCache, previous);
+    if (fallback) return fallback;
   }
   // A flight detached by the flight cap still persists when it settles: it must not replace
   // the read a later flight already stored.
