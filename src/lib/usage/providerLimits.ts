@@ -31,6 +31,8 @@ import {
   assertAppServerQuotaBindingCurrent,
   type ProviderLimitsCacheEntry,
 } from "@/lib/db/providerLimits";
+import { getLatestQuotaSnapshotsForConnection } from "@/lib/db/quotaSnapshots";
+import type { QuotaSnapshotRow } from "@/shared/types/utilization";
 import { syncToCloud } from "@/lib/cloudSync";
 import {
   getProviderLimitsConnectionSyncIntervalMs,
@@ -203,6 +205,85 @@ const PROVIDER_LIMITS_AUTO_SYNC_LAST_ATTEMPT_SETTING_KEY = "provider_limits_auto
 const volatileLastAttemptMap = new Map<string, number>();
 const DEFAULT_PROVIDER_LIMITS_POST_USAGE_REFRESH_DELAY_MS = 5_000;
 const pendingPostUsageRefreshes = new Set<string>();
+
+/**
+ * Pure reshape of `quota_snapshots` rows into the card's `quotas` map plus the
+ * newest row timestamp. Exported for unit testing.
+ *
+ * getLatestQuotaSnapshotsForConnection runs rows through rowToCamel, so fields
+ * arrive camelCase at runtime despite the snake_case row type — reading only
+ * snake_case silently dropped every window and defeated the whole fallback
+ * (the "Refresh now shows hours-old data" bug). Read both shapes defensively.
+ */
+export function snapshotRowsToQuotas(rows: readonly QuotaSnapshotRow[] | null | undefined): {
+  quotas: Record<string, unknown>;
+  newestMs: number;
+} {
+  const quotas: Record<string, unknown> = {};
+  let newestMs = 0;
+  if (!rows) return { quotas, newestMs };
+
+  for (const row of rows) {
+    const r = row as QuotaSnapshotRow & {
+      windowKey?: string;
+      remainingPercentage?: number | null;
+      nextResetAt?: string | null;
+      createdAt?: string;
+    };
+    const windowKey = r.windowKey ?? r.window_key;
+    if (!windowKey) continue;
+    const remainingRaw = r.remainingPercentage ?? r.remaining_percentage ?? 0;
+    const remaining = Math.max(0, Math.min(100, Number(remainingRaw)));
+    quotas[windowKey] = {
+      used: 100 - remaining,
+      total: 100,
+      remaining,
+      remainingPercentage: remaining,
+      resetAt: r.nextResetAt ?? r.next_reset_at ?? null,
+      unlimited: false,
+    };
+    const createdVal = r.createdAt ?? r.created_at;
+    const createdMs = createdVal ? Date.parse(createdVal) : NaN;
+    if (Number.isFinite(createdMs)) newestMs = Math.max(newestMs, createdMs);
+  }
+  return { quotas, newestMs };
+}
+
+/**
+ * Reconstruct a cache entry from the freshest `quota_snapshots` rows when a live
+ * fetch fails (429 / cooldown). The snapshots table is refreshed ~1 min by the
+ * quotaCache tick, so it is far newer than a key_value entry frozen at the last
+ * successful full fetch — this is why "Refresh now" kept showing hours-old data
+ * while the account was rate-limited. Returns null when no snapshot is newer
+ * than the prior entry, so the caller keeps its existing fallback.
+ */
+export function snapshotCacheEntry(
+  connectionId: string,
+  previous: ProviderLimitsCacheEntry | null
+): ProviderLimitsCacheEntry | null {
+  let rows;
+  try {
+    rows = getLatestQuotaSnapshotsForConnection(connectionId);
+  } catch {
+    return null;
+  }
+  if (!rows || rows.length === 0) return null;
+
+  const { quotas, newestMs } = snapshotRowsToQuotas(rows);
+  if (Object.keys(quotas).length === 0 || newestMs === 0) return null;
+
+  const previousMs = previous?.fetchedAt ? Date.parse(previous.fetchedAt) : NaN;
+  if (Number.isFinite(previousMs) && newestMs <= previousMs) return null;
+
+  return {
+    quotas: quotas as ProviderLimitsCacheEntry["quotas"],
+    plan: previous?.plan ?? null,
+    message: null,
+    fetchedAt: new Date(newestMs).toISOString(),
+    source: "scheduled",
+    bankedResetCredits: previous?.bankedResetCredits,
+  };
+}
 
 function getProviderLimitsPostUsageRefreshDelayMs(): number {
   const raw = Number(process.env.PROVIDER_LIMITS_POST_USAGE_REFRESH_DELAY_MS ?? "");
@@ -1445,6 +1526,49 @@ export function fetchAndPersistProviderLimits(
   );
 }
 
+// An error-only read must not replace the last usable balance or publish a stale Claude count.
+// `snapshot` (fresher than `previous`) is served and persisted instead when available.
+function serveQuotaAfterReadFailure(
+  connection: ProviderConnectionLike,
+  usage: JsonRecord,
+  newCache: ProviderLimitsCacheEntry,
+  previous: ProviderLimitsCacheEntry | null,
+  snapshot: ProviderLimitsCacheEntry | null = null
+) {
+  const connectionId = connection.id;
+  if (previous?.resetCreditRedemptionPending)
+    return { connection, usage: { ...previous }, cache: previous };
+  const fallback = snapshot ?? previous;
+  // Claude's banked count lives in the list-seeded memo (already on `usage` when known),
+  // so a cached count — e.g. from before a redeem — must not come back through here.
+  const isClaude = connection.provider === "claude";
+  const bankedResetCredits = isClaude ? newCache.bankedResetCredits : fallback.bankedResetCredits;
+  let served = fallback;
+  if (isClaude && fallback.bankedResetCredits !== bankedResetCredits) {
+    const { bankedResetCredits: _cached, ...rest } = fallback;
+    served = bankedResetCredits === undefined ? rest : { ...rest, bankedResetCredits };
+  }
+  if (snapshot || served !== fallback) served = setProviderLimitsCache(connectionId, served);
+  const staleUsage: JsonRecord = {
+    ...usage,
+    quotas: fallback.quotas,
+    // Snapshots omit display-only per-model buckets such as Claude Fable.
+    modelQuotas: previous?.modelQuotas,
+    plan: fallback.plan ?? usage.plan ?? null,
+    bankedResetCredits,
+    paidCredits: previous?.paidCredits,
+    resetCreditRedemptionAvailable: previous?.resetCreditRedemptionAvailable,
+    billing: previous?.billing,
+    message: null,
+    fetchedAt: fallback.fetchedAt,
+    _stale: true,
+    _staleSince: fallback.fetchedAt,
+    _staleReason: newCache.message,
+  };
+  if (bankedResetCredits === undefined) delete staleUsage.bankedResetCredits;
+  return { connection, usage: staleUsage, cache: served };
+}
+
 async function persistLiveProviderLimits(
   connectionId: string,
   source: SyncSource = "manual",
@@ -1476,6 +1600,11 @@ async function persistLiveProviderLimits(
       {
         appServerBinding,
         appServerAccountKey,
+      },
+      (newCache, previous) => {
+        const snapshot = snapshotCacheEntry(connectionId, previous);
+        if (!snapshot && !previous) return null;
+        return serveQuotaAfterReadFailure(connection, usage, newCache, previous, snapshot);
       }
     );
   });
@@ -1569,6 +1698,22 @@ export async function syncAllProviderLimits(
   const recordResult = (connectionId: string, result: PromiseSettledResult<FetchedLimitsCache>) => {
     if (result.status === "fulfilled") {
       const { cache, codexFence, appServerBinding, appServerAccountKey } = result.value;
+      // A rate-limited manual refresh should still surface the freshest snapshot instead of an
+      // hours-old key_value entry; batch-persist it (strictly newer, see snapshotCacheEntry).
+      if (!cache.quotas && cache.message) {
+        const snapshot = snapshotCacheEntry(connectionId, getProviderLimitsCache(connectionId));
+        if (snapshot) {
+          caches[connectionId] = snapshot;
+          cacheEntries.push({
+            connectionId,
+            entry: snapshot,
+            codexFence,
+            appServerBinding,
+            appServerAccountKey,
+          });
+          return;
+        }
+      }
       const previous = getProviderLimitsCache(connectionId);
       if (cache === previous) {
         caches[connectionId] = cache;
