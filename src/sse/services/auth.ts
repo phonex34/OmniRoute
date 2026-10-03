@@ -314,7 +314,10 @@ import {
   mutateExclusiveConnectionLease,
 } from "./exclusiveConnectionLeasePolicy";
 import { readHeaderValue, type AuthRequestHeaders } from "./headerReader.ts";
-import { isRequestScopedServerFailure } from "./syntheticEmptyStream.ts";
+import {
+  isRequestScopedServerFailure,
+  isSyntheticEmptyStreamFailure,
+} from "./syntheticEmptyStream.ts";
 import { getM365ReasoningCapSiblings } from "@omniroute/open-sse/services/m365ErrorPolicy.ts";
 import {
   getOAuthSessionAvailability,
@@ -3563,6 +3566,26 @@ export async function markAccountUnavailable(
       log.info(
         "AUTH",
         `${connectionId.slice(0, 8)} codex chatgpt-model-unsupported 400 (${model}) — exact-model lock, rotating to the next account`
+      );
+      return { shouldFallback: true, cooldownMs: 0 };
+    }
+
+    // This 502 is synthesized by OmniRoute after an empty stream, not reported
+    // by the provider. It says nothing about account/model health, including
+    // Codex; keep any existing cooldown above, but never create a new one.
+    if (isSyntheticEmptyStreamFailure(status, errorText)) {
+      updateProviderConnection(connectionId, {
+        lastErrorType: "server_error",
+        lastError: model ? `Model ${model} server_error` : "Synthetic empty stream response",
+        lastErrorAt: new Date().toISOString(),
+        errorCode: status,
+      }).catch(() => {});
+      log.info(
+        "AUTH",
+        `Synthetic empty-stream error for ${provider ?? "unknown"}:${model ?? "n/a"} — ${status} server_error (no model lockout or account cooldown, connection stays active)`,
+        {
+          ...(options.correlationId ? { correlationId: options.correlationId } : {}),
+        }
       );
       return { shouldFallback: true, cooldownMs: 0 };
     }
