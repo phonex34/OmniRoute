@@ -62,6 +62,7 @@ import {
   bindResponsesTextItem,
   closeResponsesTextSnapshots,
   recordResponsesTextDelta,
+  reconcileResponsesContentPartDone,
   reconcileResponsesTextDone,
   synthesizeTextItemSnapshot,
   recoverTextSnapshotsByOutputIndex,
@@ -1492,7 +1493,7 @@ function openaiResponsesToOpenAIResponseStream(chunk, state) {
     state.toolCallOutputIndexToCallId = new Map();
   }
 
-  // Text content delta
+  // Text/refusal deltas and snapshots (refusal surfaces as native `delta.refusal`).
   if (eventType === "response.output_text.delta" || eventType === "response.refusal.delta") {
     const delta = data.delta;
     if (typeof delta !== "string" || !delta) return null;
@@ -1516,6 +1517,9 @@ function openaiResponsesToOpenAIResponseStream(chunk, state) {
         refusal ? "refusal" : "content"
       )
     );
+  }
+  if (eventType === "response.content_part.done") {
+    return textChunkResult(reconcileResponsesContentPartDone(state, data));
   }
   if (eventType === "response.output_item.added" && data.item?.type === "message") {
     bindResponsesTextItem(state, data.item, data.output_index);
