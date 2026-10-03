@@ -20,6 +20,7 @@ interface CompletionState {
   currentToolCallId?: unknown;
   incompleteReason?: unknown;
   toolCallCut?: boolean;
+  responsesRefusalObserved?: boolean;
   roleEmitted?: boolean;
   finishReasonSent?: boolean;
   finishReason?: FinishReason;
@@ -46,6 +47,7 @@ interface AssistantRoleChunk {
  * state coupling at all.
  */
 export function computeFinishReason(state: CompletionState): FinishReason {
+  if (state.responsesRefusalObserved) return "content_filter";
   // A call still open at max_output_tokens / content_filter has partial arguments: report the cut.
   const callCut = state.toolCallCut === true;
   if (!callCut && ((state.toolCallIndex || 0) > 0 || state.currentToolCallId)) return "tool_calls";
