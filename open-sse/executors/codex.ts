@@ -1885,8 +1885,6 @@ export class CodexExecutor extends BaseExecutor {
     normalizeCodexResponsesInput(body);
 
     sanitizeCodexResponsesInput(body, nativeCodexPassthrough);
-    stripOrphanedCodexFunctionCallOutputs(body);
-    repairMissingCodexToolCallOutputs(body);
 
     applyCodexReasoningSelection(
       model,
@@ -1980,8 +1978,15 @@ export class CodexExecutor extends BaseExecutor {
         setCodexReplayRecoveryContext(bodyInput, { replayEnabled: true, provenance });
       }
     }
+    // Cleanup/repair must follow replay planning: stripping outputs loses anchors,
+    // while synthesizing outputs beforehand makes detached turns look eligible.
     stripOrphanedCodexFunctionCallOutputs(body);
     repairMissingCodexToolCallOutputs(body);
+    // Preserve the translated empty-input continuation fallback after orphan
+    // outputs are removed; replay must see the caller's real output anchors first.
+    if (!nativeCodexPassthrough && Array.isArray(body.input) && body.input.length === 0) {
+      stripStoredItemReferences(body);
+    }
 
     // Issue #806: Even for native passthrough, some clients (purist completions) might indiscriminately inject
     // a `messages` or `prompt` array which the strict Codex Responses schema rejects.
