@@ -1250,9 +1250,11 @@ bun run dev
 **🛠️ From source**
 
 ```bash
-cp .env.example .env && npm install
+cp .env.example .env && ONNXRUNTIME_NODE_INSTALL=skip npm install
 PORT=20128 npm run dev
 ```
+
+`ONNXRUNTIME_NODE_INSTALL=skip` preserves the CPU-only install by skipping ONNX Runtime's optional CUDA download. Use the same variable with `npm ci` for lockfile-based installs. In PowerShell, set `$env:ONNXRUNTIME_NODE_INSTALL = "skip"` before running `npm install` or `npm ci`.
 
 **📦 pnpm**
 
