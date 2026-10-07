@@ -1641,7 +1641,16 @@ async function fetchUsageCacheForSync(connection: ProviderConnectionLike, source
     existingCache?.plan,
     cache.plan
   );
-  return { connectionId: connection.id, cache, codexFence, appServerBinding, appServerAccountKey };
+  // Classify on the raw fetch: the merge may already have swapped in the prior entry.
+  const failed = !nextCache.quotas && Boolean(nextCache.message);
+  return {
+    connectionId: connection.id,
+    cache,
+    codexFence,
+    appServerBinding,
+    appServerAccountKey,
+    failed,
+  };
 }
 
 function filterConnectionsById(
@@ -1697,13 +1706,17 @@ export async function syncAllProviderLimits(
 
   const recordResult = (connectionId: string, result: PromiseSettledResult<FetchedLimitsCache>) => {
     if (result.status === "fulfilled") {
-      const { cache, codexFence, appServerBinding, appServerAccountKey } = result.value;
-      // A rate-limited manual refresh should still surface the freshest snapshot instead of an
-      // hours-old key_value entry; batch-persist it (strictly newer, see snapshotCacheEntry).
-      if (!cache.quotas && cache.message) {
-        const snapshot = snapshotCacheEntry(connectionId, getProviderLimitsCache(connectionId));
+      const { cache, codexFence, appServerBinding, appServerAccountKey, failed } = result.value;
+      // Don't persist error-only entries; show freshest snapshot, then prior
+      // cache, then pass through — so a rate-limited manual refresh still
+      // surfaces near-current data instead of an hours-old key_value entry.
+      if (failed) {
+        const previous = getProviderLimitsCache(connectionId);
+        const snapshot = snapshotCacheEntry(connectionId, previous);
+        // A non-null snapshot is strictly newer than key_value (see
+        // snapshotCacheEntry), so batch-persist it; otherwise key_value stays
+        // frozen and a tab reload reverts to stale data despite the refresh.
         if (snapshot) {
-          caches[connectionId] = snapshot;
           cacheEntries.push({
             connectionId,
             entry: snapshot,
@@ -1711,8 +1724,10 @@ export async function syncAllProviderLimits(
             appServerBinding,
             appServerAccountKey,
           });
-          return;
         }
+        // `cache` is already the prior entry when the merge kept usable data.
+        caches[connectionId] = snapshot ?? cache;
+        return;
       }
       const previous = getProviderLimitsCache(connectionId);
       if (cache === previous) {

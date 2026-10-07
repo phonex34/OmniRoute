@@ -8,7 +8,7 @@ import {
   getDroppedRequestFields,
 } from "../../utils/droppedRequestFields.ts";
 import { readStreamBuyerCost } from "../../utils/buyerCostMicro.ts";
-import { inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
+import { hasTrustedEmptyTurn, inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
 import { getCodexClientSessionId } from "../../config/codexIdentity.ts";
 import { getSourcedTokenLimit } from "../../services/contextManager.ts";
 import { modelAfterFamilyFallback } from "../../services/modelFamilyFallbackPolicy.ts";
@@ -868,7 +868,8 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       requestToolIdentityMap,
       null,
       undefined,
-      pendingRequestOwner ?? pendingRequestId
+      pendingRequestOwner ?? pendingRequestId,
+      () => hasTrustedEmptyTurn(providerResponse)
     );
   } else if (needsTranslation(targetFormat, clientResponseFormat)) {
     // Standard translation for other providers
@@ -909,6 +910,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       // Responses client, where the choice may be translated or dropped (#23658).
       clientToolChoice: body ? ((body as Record<string, unknown>).tool_choice ?? null) : undefined,
       pendingRequestId: pendingRequestOwner ?? pendingRequestId,
+      trustedEmptyTurn: () => hasTrustedEmptyTurn(providerResponse),
     });
   } else {
     log?.debug?.("STREAM", `Standard passthrough mode`);

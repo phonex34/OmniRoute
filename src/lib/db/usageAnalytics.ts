@@ -176,6 +176,7 @@ export interface DailyCostRow extends CostTokenFields {
   serviceTier: string;
   requests: number;
   promptTokens: number;
+  pricingInputTokens: number;
   completionTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
@@ -245,6 +246,7 @@ export function getDailyCostRows(
         LOWER(provider) as provider,
         LOWER(model) as model,
         COALESCE(NULLIF(service_tier, ''), 'standard') as serviceTier,
+        CASE WHEN is_aggregated = 1 THEN 0 ELSE COALESCE(tokens_input, 0) END as pricingInputTokens,
         COALESCE(SUM(requests), 0) as requests,
         COALESCE(SUM(tokens_input), 0) as promptTokens,
         COALESCE(SUM(tokens_output), 0) as completionTokens,
@@ -260,7 +262,7 @@ export function getDailyCostRows(
         MAX(is_aggregated) as isAggregated,
         ${UNIFIED_COST_TOKEN_SUMS}
       ${from}
-      GROUP BY ${date}, LOWER(provider), LOWER(model), serviceTier, is_aggregated
+      GROUP BY ${date}, LOWER(provider), LOWER(model), serviceTier, is_aggregated, pricingInputTokens
       ORDER BY date ASC
     `
   );
@@ -355,6 +357,7 @@ export interface AccountCostRow extends CostTokenFields {
   model: string;
   serviceTier: string;
   promptTokens: number;
+  pricingInputTokens: number;
   completionTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
@@ -380,6 +383,7 @@ export function getAccountCostRows(rawSource: string, params: AnalyticsParams): 
         LOWER(provider) as provider,
         LOWER(model) as model,
         COALESCE(NULLIF(service_tier, ''), 'standard') as serviceTier,
+        COALESCE(tokens_input, 0) as pricingInputTokens,
         COALESCE(SUM(tokens_input), 0) as promptTokens,
         COALESCE(SUM(tokens_output), 0) as completionTokens,
         COALESCE(SUM(tokens_cache_read), 0) as cacheReadTokens,
@@ -387,7 +391,7 @@ export function getAccountCostRows(rawSource: string, params: AnalyticsParams): 
         COALESCE(SUM(tokens_reasoning), 0) as reasoningTokens,
         ${RAW_SOURCE_COST_SUMS}
       FROM ${rawSource} AS _r
-      GROUP BY DATE(timestamp), accountKey, LOWER(provider), LOWER(model), serviceTier
+      GROUP BY DATE(timestamp), accountKey, LOWER(provider), LOWER(model), serviceTier, pricingInputTokens
     `
     )
     .all(params) as AccountCostRow[];
@@ -494,6 +498,7 @@ export interface ApiKeyUsageRow extends CostTokenFields {
   serviceTier: string;
   requests: number;
   promptTokens: number;
+  pricingInputTokens: number;
   completionTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
@@ -521,6 +526,7 @@ export function getApiKeyUsageRows(rawSource: string, params: AnalyticsParams): 
         LOWER(provider) as provider,
         LOWER(model) as model,
         COALESCE(NULLIF(service_tier, ''), 'standard') as serviceTier,
+        COALESCE(tokens_input, 0) as pricingInputTokens,
         COALESCE(SUM(requests), 0) as requests,
         COALESCE(SUM(tokens_input), 0) as promptTokens,
         COALESCE(SUM(tokens_output), 0) as completionTokens,
@@ -531,7 +537,7 @@ export function getApiKeyUsageRows(rawSource: string, params: AnalyticsParams): 
         ${RAW_SOURCE_COST_SUMS}
       FROM ${rawSource} AS _r
       WHERE ${HAS_API_KEY}
-      GROUP BY DATE(timestamp), COALESCE(NULLIF(api_key_id, ''), NULLIF(api_key_name, ''), 'unknown'), NULLIF(api_key_id, ''), LOWER(provider), LOWER(model), serviceTier
+      GROUP BY DATE(timestamp), COALESCE(NULLIF(api_key_id, ''), NULLIF(api_key_name, ''), 'unknown'), NULLIF(api_key_id, ''), LOWER(provider), LOWER(model), serviceTier, pricingInputTokens
     `
     )
     .all(params) as ApiKeyUsageRow[];
@@ -545,6 +551,7 @@ export interface ApiKeyTotalsRow extends CostTokenFields {
   serviceTier: string;
   requests: number;
   promptTokens: number;
+  pricingInputTokens: number;
   completionTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
@@ -576,6 +583,7 @@ export function getApiKeyTotalsRows(
         LOWER(provider) as provider,
         LOWER(model) as model,
         COALESCE(NULLIF(service_tier, ''), 'standard') as serviceTier,
+        COALESCE(tokens_input, 0) as pricingInputTokens,
         COUNT(*) as requests,
         COALESCE(SUM(tokens_input), 0) as promptTokens,
         COALESCE(SUM(tokens_output), 0) as completionTokens,
@@ -586,7 +594,7 @@ export function getApiKeyTotalsRows(
         ${rawCostSums("usage_history")}
       FROM usage_history
       ${apiKeyWhereClause}
-      GROUP BY NULLIF(api_key_id, ''), NULLIF(api_key_name, ''), LOWER(provider), LOWER(model), serviceTier
+      GROUP BY NULLIF(api_key_id, ''), NULLIF(api_key_name, ''), LOWER(provider), LOWER(model), serviceTier, pricingInputTokens
     `
     )
     .all(params) as ApiKeyTotalsRow[];
@@ -714,6 +722,7 @@ export interface PresetCostModelRow extends CostTokenFields {
   provider: string;
   serviceTier: string;
   promptTokens: number;
+  pricingInputTokens: number;
   completionTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
@@ -738,6 +747,7 @@ export function getPresetCostModelRows(
         LOWER(model) as model,
         LOWER(provider) as provider,
         COALESCE(NULLIF(service_tier, ''), 'standard') as serviceTier,
+        CASE WHEN is_aggregated = 1 THEN 0 ELSE COALESCE(tokens_input, 0) END as pricingInputTokens,
         COALESCE(SUM(tokens_input), 0) as promptTokens,
         COALESCE(SUM(tokens_output), 0) as completionTokens,
         TOTAL(${RAW_CACHE_READ_SQL}) as cacheReadTokens,
@@ -747,7 +757,7 @@ export function getPresetCostModelRows(
         MAX(is_aggregated) as isAggregated,
         ${UNIFIED_COST_TOKEN_SUMS}
       FROM ${presetUnifiedSource} AS _pu
-      GROUP BY DATE(timestamp), LOWER(model), LOWER(provider), serviceTier
+      GROUP BY DATE(timestamp), LOWER(model), LOWER(provider), serviceTier, is_aggregated, pricingInputTokens
     `
     )
     .all(params) as PresetCostModelRow[];
