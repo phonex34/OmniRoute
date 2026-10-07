@@ -219,6 +219,8 @@ type StreamOptions = {
    */
   streamBufferBytes?: number;
   provider?: string | null;
+  /** Rechecked after raw upstream bytes establish authenticated native completion. */
+  trustedEmptyTurn?: () => boolean;
   reqLogger?: StreamLogger | null;
   toolNameMap?: unknown;
   /** The CLIENT request's `tools[]`, the authority on tool-name casing for Anthropic-format clients. */
@@ -831,6 +833,7 @@ export function createSSEStream(options: StreamOptions = {}) {
     // no-intent case the same way.
     requestedThinking,
     provider = null,
+    trustedEmptyTurn = () => false,
     reqLogger = null,
     toolNameMap = null,
     clientTools = null,
@@ -1167,6 +1170,9 @@ export function createSSEStream(options: StreamOptions = {}) {
   let successfulResponsesCompletion = false;
   let translatedGenerationUsage: unknown;
   let translatedClientHasOutput = false;
+  const permitsNativeEmptyStop = (reason: unknown) =>
+    (reason === "stop" || reason === "end_turn" || reason === "stop_sequence") &&
+    trustedEmptyTurn();
   const noteTranslatedTerminal = (payload: JsonRecord) => {
     const response = asRecord(payload.response);
     const reportedUsage = payload.usage ?? response.usage;
@@ -1182,11 +1188,12 @@ export function createSSEStream(options: StreamOptions = {}) {
     clientExpectsClaudeStream &&
     !(
       claudeEmptyResponseLifecycle.hasMessageStop &&
-      isTrustedEmptyStop(
-        provider,
-        claudeEmptyResponseLifecycle.stopReason,
-        claudeEmptyResponseLifecycle.usage
-      )
+      (permitsNativeEmptyStop(claudeEmptyResponseLifecycle.stopReason) ||
+        isTrustedEmptyStop(
+          provider,
+          claudeEmptyResponseLifecycle.stopReason,
+          claudeEmptyResponseLifecycle.usage
+        ))
     ) &&
     shouldAbortEmptyClaudeStream(
       claudeEmptyResponseLifecycle,
@@ -1463,7 +1470,10 @@ export function createSSEStream(options: StreamOptions = {}) {
       !state.accumulatedReasoning &&
       !translatedClientHasOutput &&
       (!successfulResponsesCompletion ||
-        !isTrustedEmptyStop(provider, state.finishReason, translatedGenerationUsage))
+        !(
+          permitsNativeEmptyStop(state.finishReason) ||
+          isTrustedEmptyStop(provider, state.finishReason, translatedGenerationUsage)
+        ))
     ) {
       emitTranslatedFailureAndAbort(controller, {
         error: { code: "empty_response", message: "Provider returned empty content" },
@@ -1482,7 +1492,10 @@ export function createSSEStream(options: StreamOptions = {}) {
       const stopReason = state?.finishReason;
       if (
         (targetFormat === FORMATS.OPENAI_RESPONSES && !successfulResponsesCompletion) ||
-        !isTrustedEmptyStop(provider, stopReason, translatedGenerationUsage)
+        !(
+          permitsNativeEmptyStop(stopReason) ||
+          isTrustedEmptyStop(provider, stopReason, translatedGenerationUsage)
+        )
       ) {
         emitClaudeEmptyStreamErrorAndAbort(controller);
         return;
@@ -4022,7 +4035,8 @@ export function createSSETransformStreamWithLogger(
   requestToolIdentityMap: Map<string, { namespace: string; name: string }> | null = null,
   clientTools: unknown = null,
   streamBufferBytes: number = DEFAULT_STREAM_BUFFER_BYTES,
-  pendingRequestId: StreamPendingRequestIdentity | null = null
+  pendingRequestId: StreamPendingRequestIdentity | null = null,
+  trustedEmptyTurn?: () => boolean
 ) {
   return createSSEStream({
     mode: STREAM_MODE.TRANSLATE,
@@ -4045,6 +4059,7 @@ export function createSSETransformStreamWithLogger(
     streamBufferBytes,
     clientTools,
     pendingRequestId,
+    trustedEmptyTurn,
   });
 }
 
