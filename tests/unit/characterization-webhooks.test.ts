@@ -118,6 +118,7 @@ test("surface: event catalogue (values ↔ descriptions)", () => {
       "provider.exhausted",
       "connection.auth_failed",
       "token.refresh_failed",
+      // Fork additions (usage report + combo tier-drop notifications).
       "usage.report",
       "combo.switched",
       "test.ping",
