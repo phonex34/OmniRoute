@@ -34,7 +34,10 @@ import {
 import { getLatestQuotaSnapshotsForConnection } from "@/lib/db/quotaSnapshots";
 import type { QuotaSnapshotRow } from "@/shared/types/utilization";
 import { syncToCloud } from "@/lib/cloudSync";
-import { getProviderLimitsSyncSpacingMs } from "@/lib/usage/providerLimitsSync";
+import {
+  getProviderLimitsSyncIntervalMinutes,
+  getProviderLimitsSyncSpacingMs,
+} from "@/lib/usage/providerLimitsSync";
 import { setQuotaCache } from "@/domain/quotaCache";
 import { trackCapAndBuildClaudeExtraUsageUpdate } from "@/domain/claudeExtraUsageCap";
 import { clearRecoveredProviderState } from "@/sse/services/auth";
