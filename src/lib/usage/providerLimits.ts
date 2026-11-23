@@ -36,6 +36,7 @@ import type { QuotaSnapshotRow } from "@/shared/types/utilization";
 import { syncToCloud } from "@/lib/cloudSync";
 import {
   getProviderLimitsConnectionSyncIntervalMs,
+  getProviderLimitsSyncIntervalMinutes,
   getProviderLimitsSyncSpacingMs,
 } from "@/lib/usage/providerLimitsSync";
 import { setQuotaCache } from "@/domain/quotaCache";
