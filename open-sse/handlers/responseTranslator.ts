@@ -400,11 +400,14 @@ export function translateNonStreamingResponse(
         : response.error != null
           ? "failed"
           : response.incomplete_details != null
-            ? incompleteReason === "max_output_tokens"
-              ? "length"
-              : incompleteReason === "content_filter"
-                ? "content_filter"
-                : "incomplete"
+            ? // A cut stream drops partial calls; a finished one still makes a tool turn.
+              toolCalls.length > 0
+              ? "tool_calls"
+              : incompleteReason === "max_output_tokens"
+                ? "length"
+                : incompleteReason === "content_filter"
+                  ? "content_filter"
+                  : "incomplete"
             : toString(response.status) === "completed"
               ? "failed"
               : toString(response.status, "unknown");
