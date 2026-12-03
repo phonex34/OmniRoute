@@ -161,4 +161,19 @@ test("System One node writes validate admin access, the alias and the stored URL
   assert.equal((await edit("https://runtime.example.test", writer)).status, 403);
   assert.equal((await edit("http://metadata.google.internal", admin)).status, 400);
   assert.equal((await edit("https://runtime.example.test/v1/systemone", admin)).status, 200);
+
+  // Prefix is optional in updateProviderNodeSchema, but System One always needs one: an omitted
+  // prefix keeps the stored alias, an empty one is rejected instead of clearing it.
+  const { prefix: _omitted, ...withoutPrefix } = configured;
+  const keep = await providerNode.PUT(
+    request(`/api/provider-nodes/${node.id}`, withoutPrefix, admin, "PUT"),
+    { params: Promise.resolve({ id: node.id }) }
+  );
+  assert.equal(keep.status, 200);
+  assert.equal((await keep.json()).node.prefix, "managed-decision");
+  const cleared = await providerNode.PUT(
+    request(`/api/provider-nodes/${node.id}`, { ...configured, prefix: "" }, admin, "PUT"),
+    { params: Promise.resolve({ id: node.id }) }
+  );
+  assert.equal(cleared.status, 400);
 });
