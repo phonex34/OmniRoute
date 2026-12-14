@@ -1404,6 +1404,12 @@ function cacheReadObservedAt(
   return timedProvider && usage._stale !== true ? readStartedAt : undefined;
 }
 
+// A failed App Server read carries no account evidence, so persisting a snapshot for it would
+// overwrite the stored account identity; serve it unpersisted instead.
+function canPersistFailedReadSnapshot(binding?: string, accountKey?: string): boolean {
+  return binding === undefined || accountKey !== undefined;
+}
+
 // An error-only read must not replace the last usable balance or publish a stale Claude count.
 // `snapshot` (fresher than `previous`) is served and persisted instead when available.
 function serveQuotaAfterReadFailure(
@@ -1411,7 +1417,9 @@ function serveQuotaAfterReadFailure(
   usage: JsonRecord,
   newCache: ProviderLimitsCacheEntry,
   previous: ProviderLimitsCacheEntry | null,
-  snapshot: ProviderLimitsCacheEntry | null = null
+  snapshot: ProviderLimitsCacheEntry | null = null,
+  appServerBinding?: string,
+  appServerAccountKey?: string
 ) {
   const connectionId = connection.id;
   if (previous?.resetCreditRedemptionPending)
@@ -1426,7 +1434,13 @@ function serveQuotaAfterReadFailure(
     const { bankedResetCredits: _cached, ...rest } = fallback;
     served = bankedResetCredits === undefined ? rest : { ...rest, bankedResetCredits };
   }
-  if (snapshot || served !== fallback) served = setProviderLimitsCache(connectionId, served);
+  if (snapshot || served !== fallback) {
+    if (canPersistFailedReadSnapshot(appServerBinding, appServerAccountKey)) {
+      served = setProviderLimitsCache(connectionId, served, appServerBinding, appServerAccountKey);
+    } else {
+      assertAppServerQuotaBindingCurrent(connectionId, appServerBinding);
+    }
+  }
   const staleUsage: JsonRecord = {
     ...usage,
     quotas: fallback.quotas,
@@ -1479,7 +1493,15 @@ export async function fetchAndPersistProviderLimits(
     const snapshot =
       !newCache.quotas && newCache.message ? snapshotCacheEntry(connectionId, previous) : null;
     if (snapshot || (cache === previous && newCache.message)) {
-      return serveQuotaAfterReadFailure(connection, usage, newCache, previous, snapshot);
+      return serveQuotaAfterReadFailure(
+        connection,
+        usage,
+        newCache,
+        previous,
+        snapshot,
+        appServerBinding,
+        appServerAccountKey
+      );
     }
 
     const mergedUsage = cache.billing ? { ...usage, billing: cache.billing } : usage;
@@ -1572,7 +1594,7 @@ export async function syncAllProviderLimits(
         // A non-null snapshot is strictly newer than key_value (see
         // snapshotCacheEntry), so batch-persist it; otherwise key_value stays
         // frozen and a tab reload reverts to stale data despite the refresh.
-        if (snapshot) {
+        if (snapshot && canPersistFailedReadSnapshot(appServerBinding, appServerAccountKey)) {
           cacheEntries.push({
             connectionId,
             entry: snapshot,
