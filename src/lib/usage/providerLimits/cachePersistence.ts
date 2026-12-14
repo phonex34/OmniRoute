@@ -86,7 +86,8 @@ export function persistMergedProviderLimitsCache(
   appServer: { appServerBinding?: string; appServerAccountKey?: string },
   serveFailedRead: (
     newCache: ProviderLimitsCacheEntry,
-    previous: ProviderLimitsCacheEntry | null
+    previous: ProviderLimitsCacheEntry | null,
+    keptPrevious: boolean
   ) => PersistedLimits | null
 ): { connection: ProviderConnectionLike; usage: JsonRecord; cache: ProviderLimitsCacheEntry } {
   const newCache = toProviderLimitsCacheEntry(
@@ -98,8 +99,8 @@ export function persistMergedProviderLimitsCache(
   const cache = mergeProviderLimitsCacheEntry(connection.provider, newCache, previous);
 
   // Don't persist error-only entries (429 etc.) — would wipe prior good cache.
-  if (newCache.message && (!newCache.quotas || cache === previous)) {
-    const fallback = serveFailedRead(newCache, previous);
+  if (!newCache.quotas && newCache.message) {
+    const fallback = serveFailedRead(newCache, previous, cache === previous);
     if (fallback) return fallback;
   }
   // A flight detached by the flight cap still persists when it settles: it must not replace
