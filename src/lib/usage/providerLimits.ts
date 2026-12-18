@@ -27,6 +27,7 @@ import { getSettings, resolveProxyForConnection, updateSettings } from "@/lib/db
 import {
   getAllProviderLimitsCache,
   getProviderLimitsCache,
+  setProviderLimitsCache,
   setProviderLimitsCacheBatch,
   assertAppServerQuotaBindingCurrent,
   type ProviderLimitsCacheEntry,

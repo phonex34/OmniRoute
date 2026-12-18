@@ -56,7 +56,6 @@ function oneMillionDisplayName(name: string): string {
   return family ? `${family} 1M${name.slice(family.length)}` : `${name} 1M`;
 }
 
-<<<<<<< HEAD
 /** Expose selectable names only when Grok 4.7 itself is available upstream. */
 export function ensureCursorGrokEffortAliases<
   T extends CursorAutoCatalogEntry & { supportedThinkingEfforts?: string[] },

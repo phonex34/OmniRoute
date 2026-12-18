@@ -240,7 +240,8 @@ const AGGREGATE_FIELDS = `
 `;
 
 /** Keys of the three getUsageStats breakdowns; each groups by a subset of them. */
-const STATS_ROLLUP_KEYS = "provider, model, service_tier, connection_id, api_key_id, api_key_name";
+const STATS_ROLLUP_KEYS =
+  "provider, model, service_tier, connection_id, api_key_id, api_key_name, pricing_input_tokens";
 
 let nextStatsRollupId = 0;
 
