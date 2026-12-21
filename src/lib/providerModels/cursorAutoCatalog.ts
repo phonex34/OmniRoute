@@ -56,34 +56,6 @@ function oneMillionDisplayName(name: string): string {
   return family ? `${family} 1M${name.slice(family.length)}` : `${name} 1M`;
 }
 
-/** Expose selectable names only when Grok 4.7 itself is available upstream. */
-export function ensureCursorGrokEffortAliases<
-  T extends CursorAutoCatalogEntry & { supportedThinkingEfforts?: string[] },
->(models: T[]): T[] {
-  const base = models.find((model) => model.id === "grok-4.7");
-  if (!base) return models;
-  const tiers: readonly string[] = isCursorGrok47MaxEffortDropped()
-    ? GROK_47_EFFORTS
-    : GROK_47_FALLBACK_EFFORT_TIERS;
-  const allowed =
-    base.supportedThinkingEfforts === undefined
-      ? tiers
-      : tiers.filter((tier) => base.supportedThinkingEfforts?.includes(tier));
-  const existing = new Set(models.map((model) => model.id));
-  const out: T[] = [];
-  for (const model of models) {
-    out.push(model);
-    if (model.id !== base.id) continue;
-    for (const tier of allowed) {
-      const id = `${base.id}-${tier}`;
-      if (existing.has(id)) continue;
-      existing.add(id);
-      out.push({ ...base, id, name: `${base.name} ${tier.toUpperCase()}` });
-    }
-  }
-  return out;
-}
-
 /** Add missing effort variants when the connected account offers the base model. */
 function addDeepSeekEffortAliases<T extends CursorAutoCatalogEntry>(
   out: T[],
