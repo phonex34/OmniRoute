@@ -117,8 +117,9 @@ function reasoningFields(body: Body): Body {
 const LISTED_TARGETS: Array<[string, string, Body]> = [
   ["anthropic", "claude-sonnet-4-6", { thinking: { type: "disabled" } }],
   ["claude", "claude-sonnet-4-6", { thinking: { type: "disabled" } }],
-  // normalizeThinkingForModel() drops disabled for a model that rejects it.
-  ["anthropic", "claude-sonnet-5-5", {}],
+  // normalizeThinkingForModel() sends a model that rejects disabled its lowest setting instead
+  // (Sonnet 5.5: between_tools keeps thinking off).
+  ["anthropic", "claude-sonnet-5-5", { thinking: { type: "between_tools" } }],
 ];
 
 test("AUTO: the Claude-to-Claude translation sends a reasoning_effort opt-out to a listed provider as on the Chat route", async () => {
