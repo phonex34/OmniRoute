@@ -16,7 +16,7 @@ import { getDbInstance } from "../core";
 import { deleteLKGPRowsByComboName } from "../settings/lkgp";
 import { clearRotationState } from "../proxies/rotation";
 import { bumpProxyRegistryGeneration } from "../proxies/registryGeneration";
-import { revokeComboGrantsByName } from "../apiKeys/comboGrantRevocation";
+import { renameTeamComboGrants, revokeComboGrantsByName } from "../apiKeys/comboGrantRevocation";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -270,16 +270,27 @@ export async function updateCombo(id: string, data: JsonRecord): Promise<ComboUp
   });
   const contextCacheProtection = normalizedMerged.context_cache_protection ? 1 : 0;
 
-  db.prepare(
-    "UPDATE combos SET name = ?, data = ?, sort_order = ?, updated_at = ?, context_cache_protection = ? WHERE id = ?"
-  ).run(
-    nextName,
-    JSON.stringify(normalizedMerged),
-    sortOrder,
-    normalizedMerged.updatedAt,
-    contextCacheProtection,
-    id
-  );
+  // Keys hold combo grants by name: a rename and the grants of the Teams that list the combo
+  // change together, or a refused key write would leave the old name authorized.
+  const renamedKeys = db.transaction(() => {
+    db.prepare(
+      "UPDATE combos SET name = ?, data = ?, sort_order = ?, updated_at = ?, context_cache_protection = ? WHERE id = ?"
+    ).run(
+      nextName,
+      JSON.stringify(normalizedMerged),
+      sortOrder,
+      normalizedMerged.updatedAt,
+      contextCacheProtection,
+      id
+    );
+    return nextName === currentName ? 0 : renameTeamComboGrants(db, id, currentName, nextName);
+  })();
+  if (renamedKeys > 0) {
+    const { clearApiKeyCaches } = await import("../apiKeys");
+    const { invalidateModelCatalogCache } = await import("../cacheInvalidation");
+    clearApiKeyCaches();
+    invalidateModelCatalogCache();
+  }
 
   return {
     combo: normalizedMerged,

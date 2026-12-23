@@ -114,6 +114,7 @@ import { comboRuntimeConfigSchema } from "@/shared/validation/schemas/combo";
 import AutoComboCatalog from "./AutoComboCatalog";
 import ComboHeaderActions from "./ComboHeaderActions";
 import { ComboTestSummaryNote, getComboStepKindLabel, getI18nOrFallback } from "./comboPageHelpers";
+import ComboStepBulkBar, { ComboStepSelectBox, useComboStepSelection } from "./ComboStepBulkBar";
 import ComboReferencePicker from "./ComboReferencePicker";
 import ComboStepTestButton from "./ComboStepTestButton";
 import KimiComboPresetCard from "./KimiComboPresetCard";
@@ -157,6 +158,7 @@ import {
 import { DEAD_COMBO_CONFIG_KEYS } from "@/lib/combos/deadConfigKeys";
 import { modelFamily } from "@/lib/combos/invariants";
 import { hasComboModelPricing } from "@/lib/combos/pricingCoverage";
+import { moveSelectedSteps } from "@/lib/combos/comboStepBulkOps";
 import { resolveProviderAlias } from "@omniroute/open-sse/services/providerAlias.ts";
 import { resolveServerErrorMessage } from "@/lib/api/serverErrorMessage";
 import { useTranslations } from "next-intl";
@@ -2879,6 +2881,7 @@ function ComboFormModal({
 
   const [dragIndex, setDragIndex] = useState(null);
   const [dragOverIndex, setDragOverIndex] = useState(null);
+  const stepSelection = useComboStepSelection(models);
   const [builderSelectionMode, setBuilderSelectionMode] = useState<"step" | "global">("step");
   const [globalSearchQuery, setGlobalSearchQuery] = useState("");
   const globalSearchScope = JSON.stringify([combo?.id ?? null, isOpen, activeEndpoint]);
@@ -3129,6 +3132,7 @@ function ComboFormModal({
   }>({ comboId: combo?.id, isOpen });
   if (prevBuilderResetKey.comboId !== combo?.id || prevBuilderResetKey.isOpen !== isOpen) {
     setPrevBuilderResetKey({ comboId: combo?.id, isOpen });
+    stepSelection.clear();
     if (isOpen) {
       setBuilderProviderId("");
       setBuilderModelId("");
@@ -3639,6 +3643,18 @@ function ComboFormModal({
     e.preventDefault();
     const fromIndex = dragIndex;
     if (fromIndex === null || fromIndex === dropIndex) return;
+
+    if (stepSelection.selected.includes(fromIndex)) {
+      // A selected row drags the whole selection, landing where a single row would.
+      const block = moveSelectedSteps(models, stepSelection.selected, {
+        beforeIndex: dropIndex > fromIndex ? dropIndex + 1 : dropIndex,
+      });
+      setModels(block.steps);
+      stepSelection.set(block.selected, block.selected[0] ?? null, block.steps);
+      setDragIndex(null);
+      setDragOverIndex(null);
+      return;
+    }
 
     const newModels = [...models];
     const [moved] = newModels.splice(fromIndex, 1);
@@ -4249,6 +4265,15 @@ function ComboFormModal({
                 />
               </div>
 
+              <ComboStepBulkBar
+                steps={models}
+                selection={stepSelection}
+                providers={builderProviders}
+                emailsVisible={emailsVisible}
+                onChange={setModels}
+                t={t}
+              />
+
               {models.length === 0 ? (
                 <EmptyState
                   layout="inline"
@@ -4277,6 +4302,14 @@ function ComboFormModal({
                         name="drag_indicator"
                         size={14}
                         className="text-text-muted/40 cursor-grab"
+                      />
+
+                      <ComboStepSelectBox
+                        checked={stepSelection.selected.includes(index)}
+                        label={getI18nOrFallback(t, "bulkSelectStep", `Select step ${index + 1}`, {
+                          index: index + 1,
+                        })}
+                        onToggle={(extendRange) => stepSelection.toggle(index, extendRange)}
                       />
 
                       {/* Index badge */}

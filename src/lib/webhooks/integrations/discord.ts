@@ -18,6 +18,8 @@ const EVENT_COLORS: Partial<Record<WebhookEvent, number>> = {
   "request.failed": 0xef4444,
   "quota.exceeded": 0xeab308,
   "connection.auth_failed": 0xf97316,
+  "usage.report": 0x3b82f6,
+  "combo.switched": 0x3b82f6,
   "test.ping": 0x8b5cf6,
 };
 

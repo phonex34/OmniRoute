@@ -60,3 +60,28 @@ export const TeamMemberAssignmentSchema = z.object({
   apiKeyId: z.string().uuid(),
   expectedTeamId: z.string().uuid().nullable().optional(),
 });
+
+export const TeamConnectionScopeSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    connectionIds: z.array(z.string().uuid()).max(100).optional(),
+  })
+  .refine(
+    (value) => value.enabled !== undefined || value.connectionIds !== undefined,
+    "enabled or connectionIds is required"
+  );
+
+export const TeamComboScopeSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    allCombos: z.boolean().optional(),
+    comboIds: z.array(z.string().trim().min(1).max(200)).max(500).optional(),
+  })
+  .refine(
+    (value) =>
+      value.enabled !== undefined || value.allCombos !== undefined || value.comboIds !== undefined,
+    "enabled, allCombos or comboIds is required"
+  );
+
+/** What a key keeps when it leaves its team: its current connections, or none. */
+export const TeamLeaveAccessSchema = z.enum(["keep", "revoke"]).default("keep");
