@@ -14,6 +14,22 @@ const providerNodesIdRoute = await import("../../src/app/api/provider-nodes/[id]
 const { OPENAI_COMPATIBLE_PREFIX, ANTHROPIC_COMPATIBLE_PREFIX, CLAUDE_CODE_COMPATIBLE_PREFIX } =
   await import("../../src/shared/constants/providers.ts");
 
+type RouteNode = {
+  id: string;
+  name: string;
+  prefix?: string;
+  type: string;
+  baseUrl: string;
+  modelsPath?: string;
+  chatPath?: string;
+};
+type RouteBody = {
+  ccCompatibleProviderEnabled?: boolean;
+  nodes: RouteNode[];
+  node: RouteNode;
+  error: { message: string; details: Array<{ field: string; message: string }> };
+};
+
 const originalAllowPrivateProviderUrls = process.env.OMNIROUTE_ALLOW_PRIVATE_PROVIDER_URLS;
 const originalAllowLocalProviderUrls = process.env.OMNIROUTE_ALLOW_LOCAL_PROVIDER_URLS;
 
@@ -63,7 +79,7 @@ test("provider nodes route lists stored nodes and exposes the CC feature flag", 
 
   process.env.ENABLE_CC_COMPATIBLE_PROVIDER = "true";
   const response = await providerNodesRoute.GET();
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 200);
   assert.equal(body.ccCompatibleProviderEnabled, true);
@@ -86,8 +102,8 @@ test("provider nodes route rejects malformed JSON and schema validation failures
     })
   );
 
-  const malformedBody = (await malformed.json()) as any;
-  const invalidBody = (await invalid.json()) as any;
+  const malformedBody = (await malformed.json()) as RouteBody;
+  const invalidBody = (await invalid.json()) as RouteBody;
 
   assert.equal(malformed.status, 400);
   assert.equal(malformedBody.error.message, "Invalid request");
@@ -112,7 +128,7 @@ test("provider nodes route creates OpenAI-compatible nodes with normalized defau
       modelsPath: "",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 201);
   assert.match(body.node.id, new RegExp(`^${OPENAI_COMPATIBLE_PREFIX}chat-`));
@@ -135,7 +151,7 @@ test("provider nodes route allows local OpenAI-compatible base URLs by default",
       baseUrl: "http://127.0.0.1:11434/v1",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 201);
   assert.equal(body.node.baseUrl, "http://127.0.0.1:11434/v1");
@@ -153,7 +169,7 @@ test("provider nodes route blocks local base URLs when local provider URLs are d
       baseUrl: "http://127.0.0.1:11434/v1",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 400);
   assert.equal(body.error.message, "Invalid request");
@@ -175,7 +191,7 @@ test("provider nodes route blocks cloud metadata base URLs by default", async ()
       baseUrl: "http://169.254.169.254/latest/meta-data",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 400);
   assert.equal(body.error.message, "Invalid request");
@@ -194,7 +210,7 @@ test("provider nodes route sanitizes invalid base URL errors", async () => {
       baseUrl: "not a url with secret-token",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 400);
   assert.equal(body.error.message, "Invalid request");
@@ -214,7 +230,7 @@ test("provider nodes route creates Anthropics-compatible nodes and sanitizes mes
       modelsPath: "/models",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 201);
   assert.match(body.node.id, new RegExp(`^${ANTHROPIC_COMPATIBLE_PREFIX}`));
@@ -235,7 +251,7 @@ test("provider nodes route blocks CC-compatible nodes when the feature flag is d
       baseUrl: "https://cc.example.com/v1/messages?beta=1",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 403);
   assert.equal(body.error, "CC Compatible provider is disabled");
@@ -255,7 +271,7 @@ test("provider nodes route creates CC-compatible nodes with CC-specific URL norm
       modelsPath: "/models",
     })
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
 
   assert.equal(response.status, 201);
   assert.match(body.node.id, new RegExp(`^${CLAUDE_CODE_COMPATIBLE_PREFIX}`));
@@ -292,7 +308,7 @@ test("provider nodes update route allows local base URLs by default", async () =
     }),
     { params: Promise.resolve({ id: created.id as string }) }
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
   const stored = await providersDb.getProviderNodeById(created.id as string);
 
   assert.equal(response.status, 200);
@@ -326,7 +342,7 @@ test("provider nodes update route blocks cloud metadata base URLs by default", a
     }),
     { params: Promise.resolve({ id: created.id as string }) }
   );
-  const body = (await response.json()) as any;
+  const body = (await response.json()) as RouteBody;
   const stored = await providersDb.getProviderNodeById(created.id as string);
 
   assert.equal(response.status, 400);
@@ -335,4 +351,81 @@ test("provider nodes update route blocks cloud metadata base URLs by default", a
     { field: "baseUrl", message: "Blocked cloud-metadata endpoint" },
   ]);
   assert.equal(stored?.baseUrl, "https://proxy.example.com/v1");
+});
+
+test("provider nodes route creates nodes without a prefix", async () => {
+  const response = await providerNodesRoute.POST(
+    makeRequest({
+      name: "No Prefix Proxy",
+      apiType: "chat",
+      baseUrl: "https://noprefix.example.com/v1",
+    })
+  );
+  const body = (await response.json()) as RouteBody;
+  const stored = await providersDb.getProviderNodeById(body.node.id);
+
+  assert.equal(response.status, 201);
+  assert.equal(body.node.prefix, null);
+  assert.equal(stored?.prefix, null);
+});
+
+test("provider nodes update route keeps the stored prefix when the field is omitted", async () => {
+  const created = await providersDb.createProviderNode({
+    id: "openai-compatible-chat-prefix-omitted",
+    name: "Prefix Keeper",
+    prefix: "keep-me",
+    type: "openai-compatible",
+    apiType: "chat",
+    baseUrl: "https://proxy.example.com/v1",
+  });
+
+  const response = await providerNodesIdRoute.PUT(
+    new Request(`http://localhost/api/provider-nodes/${created.id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Prefix Keeper",
+        apiType: "chat",
+        baseUrl: "https://proxy.example.com/v1",
+      }),
+    }),
+    { params: Promise.resolve({ id: created.id as string }) }
+  );
+  const body = (await response.json()) as RouteBody;
+  const stored = await providersDb.getProviderNodeById(created.id as string);
+
+  assert.equal(response.status, 200);
+  assert.equal(body.node.prefix, "keep-me");
+  assert.equal(stored?.prefix, "keep-me");
+});
+
+test("provider nodes update route clears the prefix when an empty string is sent", async () => {
+  const created = await providersDb.createProviderNode({
+    id: "openai-compatible-chat-prefix-cleared",
+    name: "Prefix Cleared",
+    prefix: "drop-me",
+    type: "openai-compatible",
+    apiType: "chat",
+    baseUrl: "https://proxy.example.com/v1",
+  });
+
+  const response = await providerNodesIdRoute.PUT(
+    new Request(`http://localhost/api/provider-nodes/${created.id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Prefix Cleared",
+        prefix: "",
+        apiType: "chat",
+        baseUrl: "https://proxy.example.com/v1",
+      }),
+    }),
+    { params: Promise.resolve({ id: created.id as string }) }
+  );
+  const body = (await response.json()) as RouteBody;
+  const stored = await providersDb.getProviderNodeById(created.id as string);
+
+  assert.equal(response.status, 200);
+  assert.equal(body.node.prefix, null);
+  assert.equal(stored?.prefix, null);
 });
