@@ -2398,9 +2398,9 @@ async function prepareCatalogBuild(
       // Last: it reads the provider's synced catalog, so run it only for rows that would
       // otherwise be emitted. Same live-catalog check dispatch applies: skip built-in
       // provider targets a fresh synced catalog no longer lists (e.g. retired models).
-      // Custom nodes keep their explicitly aliased ids.
+      // Custom nodes (with or without a prefix) keep their explicitly aliased ids.
       if (
-        !nodePrefix &&
+        !nodeIdToProviderType[providerKey] &&
         (await isAliasTargetMissingFromLiveCatalog(
           canonicalProviderId,
           modelId,

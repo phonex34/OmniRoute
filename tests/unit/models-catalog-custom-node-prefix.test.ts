@@ -11,6 +11,7 @@ const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-custom-no
 process.env.DATA_DIR = TEST_DATA_DIR;
 process.env.API_KEY_SECRET ||= "custom-node-catalog-test-secret";
 
+// Storage modules must load after DATA_DIR to exercise an isolated module boundary.
 const apiKeysDb = await import("../../src/lib/db/apiKeys.ts");
 const launchSessions = await import("../../src/lib/db/launchSessions.ts");
 const { viewHash } = await import("../../src/shared/launch/viewSelect.ts");
@@ -21,6 +22,7 @@ const providersDb = await import("../../src/lib/db/providers.ts");
 const settingsDb = await import("../../src/lib/db/settings.ts");
 const modelsCatalog = await import("../../src/app/api/v1/models/catalog.ts");
 const modelsRoute = await import("../../src/app/api/v1/models/route.ts");
+const modelResolver = await import("../../src/sse/services/model.ts");
 
 network.activate();
 
@@ -66,11 +68,15 @@ async function seedCustomNode(): Promise<void> {
     },
   });
 
-  await modelsDb.replaceSyncedAvailableModelsForConnection(
-    NODE_ID,
-    (connection as { id: string }).id,
-    [{ id: "synced-model", source: "imported", supportedEndpoints: ["chat"] }]
+  assert.ok(
+    connection &&
+      typeof connection === "object" &&
+      "id" in connection &&
+      typeof connection.id === "string"
   );
+  await modelsDb.replaceSyncedAvailableModelsForConnection(NODE_ID, connection.id, [
+    { id: "synced-model", source: "imported", supportedEndpoints: ["chat"] },
+  ]);
   await modelsDb.addCustomModel(NODE_ID, "custom-model", "Custom Model");
   await aliasesDb.setModelAlias("alias-backed-model", `${NODE_ID}/alias-backed-model`);
 }
@@ -247,3 +253,47 @@ test("Codex Desktop prioritizes custom node rows beyond the bounded catalog", as
     os.homedir = home;
   }
 });
+
+for (const type of ["openai-compatible", "anthropic-compatible"] as const) {
+  test(`${type} without a prefix publishes models that route back to the node`, async () => {
+    const nodeId = `${type}-550e8400-e29b-41d4-a716-446655440001`;
+    await providersDb.createProviderNode({
+      id: nodeId,
+      type,
+      // A display name must not shadow the built-in Anthropic provider.
+      name: "Anthropic",
+      prefix: null,
+      baseUrl: "https://proxy.example.com",
+    });
+    const connection = await providersDb.createProviderConnection({
+      provider: nodeId,
+      authType: "apikey",
+      name: "main",
+      apiKey: "test-key",
+      isActive: true,
+      testStatus: "active",
+      providerSpecificData: { baseUrl: "https://proxy.example.com" },
+    });
+    assert.ok(
+      connection &&
+        typeof connection === "object" &&
+        "id" in connection &&
+        typeof connection.id === "string"
+    );
+    await modelsDb.replaceSyncedAvailableModelsForConnection(nodeId, connection.id, [
+      { id: "synced-model", supportedEndpoints: ["chat"] },
+    ]);
+    await modelsDb.addCustomModel(nodeId, "custom-model", "Custom Model");
+    await aliasesDb.setModelAlias("node-alias", `${nodeId}/alias-backed-model`);
+
+    const ids = await getCatalogIds("dual");
+    for (const model of ["synced-model", "custom-model", "alias-backed-model"]) {
+      const publishedId = `${nodeId}/${model}`;
+      assert.ok(ids.includes(publishedId), `missing routable model ${publishedId}`);
+      assert.equal(ids.includes(`anthropic/${model}`), false);
+      const resolved = await modelResolver.getModelInfo(publishedId);
+      assert.equal(resolved.provider, nodeId);
+      assert.equal(resolved.model, model);
+    }
+  });
+}
