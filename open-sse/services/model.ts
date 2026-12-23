@@ -10,6 +10,11 @@ import { resolveActivePrefixedProviderModel } from "./prefixedProviderModel.ts";
 import { logger } from "../utils/logger.ts";
 import { boundedMap } from "../../src/lib/quota/boundedMap.ts";
 
+// Alias resolution lives in `services/providerAlias.ts`. It must NOT move back
+// here: this file reaches `@/lib/db/readCache` via `await import()`, which keeps
+// ioredis/sharp in any importer's module graph and breaks the client build for
+// components that only need alias resolution.
+// Re-exported so existing server-side importers of `model.ts` keep working.
 export { resolveProviderAlias };
 export { resolveCanonicalProviderModel } from "./modelCanonicalization.ts";
 

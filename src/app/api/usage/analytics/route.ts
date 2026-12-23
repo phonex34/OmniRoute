@@ -36,6 +36,10 @@ import {
 import { getFallbackStats, getErrorTypeBreakdown } from "@/lib/db/callLogStats";
 import { getComboForecastUsageRows } from "@/lib/db/comboForecast";
 import { buildComboUsage } from "@/lib/usage/analyticsCombos";
+import {
+  isAnthropicCompatibleProvider,
+  isOpenAICompatibleProvider,
+} from "@/shared/constants/providers";
 import { buildByProviderRows } from "@/lib/usage/providerDisplayNames";
 import {
   toStringValue,
@@ -185,6 +189,7 @@ async function computeAnalyticsResponse(
 
     // Fetch pricing data for cost calculation (no rows loaded)
     const { getPricing } = await import("@/lib/db/settings");
+    const { getPricingForModel } = await import("@/lib/db/settings/pricing");
     const rawPricingByProvider = (await getPricing()) as PricingByProvider;
 
     // Pre-process pricing data to lowercase keys for O(1) lookups
@@ -203,6 +208,36 @@ async function computeAnalyticsResponse(
       cache: new Map(),
       reverseAlias: { ...PROVIDER_ID_TO_ALIAS },
       ...(misses ? { misses } : {}),
+    };
+    // Compatible providers price via per-model rows; warm them into pricingByProvider
+    // before any resolution (and before pricingContext caches a miss for that key).
+    const resolvedCompatiblePrices = new Set<string>();
+    const warmCompatiblePricing = async (
+      rows: ReadonlyArray<{ provider: string; model: string }>
+    ) => {
+      for (const row of rows) {
+        const provider = toStringValue(row.provider).toLowerCase();
+        const model = toStringValue(row.model).toLowerCase();
+        if (
+          (!isAnthropicCompatibleProvider(provider) && !isOpenAICompatibleProvider(provider)) ||
+          !model
+        )
+          continue;
+        const key = `${provider}/${model}`;
+        if (resolvedCompatiblePrices.has(key)) continue;
+        resolvedCompatiblePrices.add(key);
+        let pricing = await getPricingForModel(provider, model);
+        const normalizedModel = normalizeModelName(model);
+        if (!pricing && normalizedModel !== model) {
+          pricing = await getPricingForModel(provider, normalizedModel);
+        }
+        if (pricing) {
+          pricingByProvider[provider] ||= {};
+          pricingByProvider[provider][model] = pricing;
+          // New rows can change earlier misses/global-fallback hits.
+          pricingContext.cache.clear();
+        }
+      }
     };
 
     const rowCost = (row: object) =>
@@ -230,8 +265,10 @@ async function computeAnalyticsResponse(
       "(api_key_id IS NOT NULL AND api_key_id != '') OR (api_key_name IS NOT NULL AND api_key_name != '')"
     );
     if (searchParams.get("view") === "apiKeys") {
+      const apiKeyTotalsRows = getApiKeyTotalsRows(apiKeyWhereClause, params);
+      await warmCompatiblePricing(apiKeyTotalsRows);
       const byApiKey = buildApiKeyTotals(
-        getApiKeyTotalsRows(apiKeyWhereClause, params),
+        apiKeyTotalsRows,
         apiKeys,
         rowCost
       );
@@ -290,6 +327,12 @@ async function computeAnalyticsResponse(
     const apiKeyRows = getApiKeyUsageRows(rollup.rawSource, rollupParams);
 
     const serviceTierRows = dailyCostRows;
+    // Use the same custom-node model lookup and estimated fallback as budgets
+    // before synchronous aggregation, without pricing each SQL group differently.
+    // modelRows/providerCostRows/serviceTierRows share dailyCostRows' grain.
+    await warmCompatiblePricing(dailyCostRows);
+    await warmCompatiblePricing(accountCostRows);
+    await warmCompatiblePricing(apiKeyRows);
 
     const apiKeyMetadataRows = getApiKeyMetadataRows(rollup.rawSource, rollupParams);
 
@@ -739,6 +782,7 @@ async function computeAnalyticsResponse(
         });
 
         const presetModelRows = getPresetCostModelRows(pSrc, pParams);
+        await warmCompatiblePricing(presetModelRows);
 
         let presetTotalCost = 0;
         for (const row of presetModelRows) {

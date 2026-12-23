@@ -13,13 +13,115 @@ export async function getCacheMetrics() {
   const db = getDbInstance();
 
   try {
-    const {
-      totals,
-      allRequests,
-      byProvider: byProviderRows,
-      byStrategy: byStrategyRows,
-    } = usageStatsRepositories.legacySync.getCacheUsageSnapshot(db);
-    const totalsRow = totals ?? undefined;
+    // Aggregate totals from usage_history
+    const totalsRow = db
+      .prepare(
+        `
+      SELECT
+        COUNT(*) as totalRequests,
+        SUM(tokens_input) as totalInputTokens,
+        SUM(tokens_cache_read) as totalCachedTokens,
+        SUM(tokens_cache_creation) as totalCacheCreationTokens,
+        MAX(CASE WHEN usage_provenance = 'estimated' THEN 1 ELSE 0 END) as estimated,
+        COUNT(tokens_cache_read) = COUNT(*) as totalCachedTokensComplete,
+        COUNT(tokens_cache_creation) = COUNT(*) as totalCacheCreationTokensComplete,
+        SUM(CASE WHEN tokens_cache_read > 0 OR tokens_cache_creation > 0 THEN 1 ELSE 0 END) as cachedRequests,
+        SUM(CASE WHEN tokens_cache_read > 0 THEN 1 ELSE 0 END) as cacheReadRequests,
+        SUM(CASE WHEN tokens_cache_read IS NOT NULL THEN 1 ELSE 0 END) as requestsWithKnownCacheRead,
+        SUM(CASE WHEN tokens_cache_read IS NOT NULL THEN tokens_input ELSE 0 END) as inputTokensWithKnownCacheRead
+      FROM usage_history
+    `
+      )
+      .get() as
+      | {
+          estimated: number;
+          cachedRequests: number;
+          cacheReadRequests: number;
+          requestsWithKnownCacheRead: number;
+          inputTokensWithKnownCacheRead: number;
+          totalCachedTokensComplete: number;
+          totalCacheCreationTokensComplete: number;
+          totalRequests: number;
+          totalInputTokens: number | null;
+          totalCachedTokens: number | null;
+          totalCacheCreationTokens: number | null;
+        }
+      | undefined;
+
+    // Get all requests count (including those without cache activity)
+    const allRequestsRow = db
+      .prepare(
+        `
+      SELECT COUNT(*) as totalRequests
+      FROM usage_history
+    `
+      )
+      .get() as { totalRequests: number } | undefined;
+
+    // Aggregate by provider
+    const byProviderRows = db
+      .prepare(
+        `
+      SELECT
+        provider,
+        COUNT(*) as totalRequests,
+        SUM(CASE WHEN tokens_cache_read > 0 OR tokens_cache_creation > 0 THEN 1 ELSE 0 END) as cachedRequests,
+        SUM(CASE WHEN tokens_cache_read > 0 OR tokens_cache_creation > 0 THEN tokens_input ELSE 0 END) as inputTokens,
+        SUM(tokens_cache_read) as cachedTokens,
+        SUM(tokens_cache_creation) as cacheCreationTokens,
+        MAX(CASE WHEN usage_provenance = 'estimated' THEN 1 ELSE 0 END) as estimated,
+        COUNT(tokens_cache_read) = COUNT(*) as cachedTokensComplete,
+        COUNT(tokens_cache_creation) = COUNT(*) as cacheCreationTokensComplete,
+        SUM(CASE WHEN tokens_cache_read > 0 THEN 1 ELSE 0 END) as cacheReadRequests,
+        SUM(CASE WHEN tokens_cache_read IS NOT NULL THEN 1 ELSE 0 END) as requestsWithKnownCacheRead,
+        SUM(CASE WHEN tokens_cache_read IS NOT NULL THEN tokens_input ELSE 0 END) as inputTokensWithKnownCacheRead
+      FROM usage_history
+      WHERE provider IS NOT NULL
+      GROUP BY provider
+    `
+      )
+      .all() as Array<{
+      provider: string;
+      totalRequests: number;
+      cachedRequests: number;
+      inputTokens: number | null;
+      cachedTokens: number | null;
+      estimated: number;
+      cacheCreationTokens: number | null;
+      cachedTokensComplete: number;
+      cacheCreationTokensComplete: number;
+      cacheReadRequests: number;
+      requestsWithKnownCacheRead: number;
+      inputTokensWithKnownCacheRead: number;
+    }>;
+
+    // Aggregate by combo strategy (direct requests stored as 'direct')
+    const byStrategyRows = db
+      .prepare(
+        `
+      SELECT
+        COALESCE(combo_strategy, 'direct') as strategy,
+        COUNT(*) as requests,
+        SUM(tokens_input) as inputTokens,
+        SUM(tokens_cache_read) as cachedTokens,
+        SUM(tokens_cache_creation) as cacheCreationTokens,
+        MAX(CASE WHEN usage_provenance = 'estimated' THEN 1 ELSE 0 END) as estimated,
+        COUNT(tokens_cache_read) = COUNT(*) as cachedTokensComplete,
+        COUNT(tokens_cache_creation) = COUNT(*) as cacheCreationTokensComplete
+      FROM usage_history
+      GROUP BY COALESCE(combo_strategy, 'direct')
+    `
+      )
+      .all() as Array<{
+      strategy: string;
+      requests: number;
+      inputTokens: number | null;
+      cachedTokens: number | null;
+      estimated: number;
+      cacheCreationTokens: number | null;
+      cachedTokensComplete: number;
+      cacheCreationTokensComplete: number;
+    }>;
 
     const tokensSaved = totalsRow?.totalCachedTokens ?? null;
 
@@ -45,6 +147,9 @@ export async function getCacheMetrics() {
         cacheCreationTokens: number | null;
         cachedTokensComplete: boolean;
         cacheCreationTokensComplete: boolean;
+        cacheReadRequests: number;
+        requestsWithKnownCacheRead: number;
+        inputTokensWithKnownCacheRead: number;
       }
     > = {};
     for (const row of byProviderRows) {
@@ -56,8 +161,11 @@ export async function getCacheMetrics() {
         estimated: row.estimated,
         cachedTokens: row.cachedTokens,
         cacheCreationTokens: row.cacheCreationTokens,
-        cachedTokensComplete: row.cachedTokensComplete,
-        cacheCreationTokensComplete: row.cacheCreationTokensComplete,
+        cachedTokensComplete: Boolean(row.cachedTokensComplete),
+        cacheCreationTokensComplete: Boolean(row.cacheCreationTokensComplete),
+        cacheReadRequests: row.cacheReadRequests || 0,
+        requestsWithKnownCacheRead: row.requestsWithKnownCacheRead || 0,
+        inputTokensWithKnownCacheRead: row.inputTokensWithKnownCacheRead || 0,
       };
     }
 
@@ -90,6 +198,9 @@ export async function getCacheMetrics() {
       estimated: Boolean(totalsRow?.estimated),
       totalRequests: allRequests || totalsRow?.totalRequests || 0,
       requestsWithCacheControl: totalsRow?.cachedRequests || 0,
+      cacheReadRequests: totalsRow?.cacheReadRequests || 0,
+      requestsWithKnownCacheRead: totalsRow?.requestsWithKnownCacheRead || 0,
+      inputTokensWithKnownCacheRead: totalsRow?.inputTokensWithKnownCacheRead || 0,
       totalInputTokens: totalsRow?.totalInputTokens || 0,
       totalCachedTokens: totalsRow?.totalCachedTokens ?? null,
       totalCacheCreationTokens: totalsRow?.totalCacheCreationTokens ?? null,
@@ -108,6 +219,9 @@ export async function getCacheMetrics() {
       estimated: false,
       totalRequests: 0,
       requestsWithCacheControl: 0,
+      cacheReadRequests: 0,
+      requestsWithKnownCacheRead: 0,
+      inputTokensWithKnownCacheRead: 0,
       totalInputTokens: 0,
       totalCachedTokens: null,
       totalCacheCreationTokens: null,
@@ -139,13 +253,53 @@ export interface CacheTrendPoint {
   cacheCreationTokens: number | null;
   cachedTokensComplete: boolean;
   cacheCreationTokensComplete: boolean;
+  /** Rows that read from cache; numerator of the rate over the known denominator. */
+  cacheReadRequests: number;
+  /** Rows whose cache-read counter was reported; the reuse/rate denominators. */
+  requestsWithKnownCacheRead: number;
+  inputTokensWithKnownCacheRead: number;
 }
 
 export async function getCacheTrend(hours = 24): Promise<CacheTrendPoint[]> {
   const db = getDbInstance();
 
   try {
-    const rows = usageStatsRepositories.legacySync.listCacheTrend(db, hours);
+    const rows = db
+      .prepare(
+        `
+        SELECT
+          strftime('%Y-%m-%dT%H:00:00Z', timestamp) as hour,
+          COUNT(*) as requests,
+          SUM(CASE WHEN tokens_cache_read > 0 OR tokens_cache_creation > 0 THEN 1 ELSE 0 END) as cachedRequests,
+          SUM(tokens_input) as inputTokens,
+          SUM(tokens_cache_read) as cachedTokens,
+          SUM(tokens_cache_creation) as cacheCreationTokens,
+        MAX(CASE WHEN usage_provenance = 'estimated' THEN 1 ELSE 0 END) as estimated,
+        COUNT(tokens_cache_read) = COUNT(*) as cachedTokensComplete,
+        COUNT(tokens_cache_creation) = COUNT(*) as cacheCreationTokensComplete,
+        SUM(CASE WHEN tokens_cache_read > 0 THEN 1 ELSE 0 END) as cacheReadRequests,
+        SUM(CASE WHEN tokens_cache_read IS NOT NULL THEN 1 ELSE 0 END) as requestsWithKnownCacheRead,
+        SUM(CASE WHEN tokens_cache_read IS NOT NULL THEN tokens_input ELSE 0 END) as inputTokensWithKnownCacheRead
+        FROM usage_history
+        WHERE timestamp >= datetime('now', ?)
+        GROUP BY hour
+        ORDER BY hour ASC
+      `
+      )
+      .all(`-${hours} hours`) as Array<{
+      hour: string;
+      requests: number;
+      cachedRequests: number;
+      inputTokens: number | null;
+      cachedTokens: number | null;
+      estimated: number;
+      cacheCreationTokens: number | null;
+      cachedTokensComplete: number;
+      cacheCreationTokensComplete: number;
+      cacheReadRequests: number;
+      requestsWithKnownCacheRead: number;
+      inputTokensWithKnownCacheRead: number;
+    }>;
 
     return rows.map((r) => ({
       estimated: r.estimated,
@@ -155,8 +309,11 @@ export async function getCacheTrend(hours = 24): Promise<CacheTrendPoint[]> {
       inputTokens: r.inputTokens || 0,
       cachedTokens: r.cachedTokens,
       cacheCreationTokens: r.cacheCreationTokens,
-      cachedTokensComplete: r.cachedTokensComplete,
-      cacheCreationTokensComplete: r.cacheCreationTokensComplete,
+      cachedTokensComplete: Boolean(r.cachedTokensComplete),
+      cacheCreationTokensComplete: Boolean(r.cacheCreationTokensComplete),
+      cacheReadRequests: r.cacheReadRequests || 0,
+      requestsWithKnownCacheRead: r.requestsWithKnownCacheRead || 0,
+      inputTokensWithKnownCacheRead: r.inputTokensWithKnownCacheRead || 0,
     }));
   } catch (error) {
     console.error("Failed to fetch cache trend:", error);
