@@ -126,6 +126,7 @@ import {
   shouldApplyQuotaCutoff,
   resolveMinRemainingPercent,
   isConfiguredCutoff,
+  FACTORY_NO_OP_REMAINING_PERCENT,
 } from "./quotaPreflightPolicy";
 export { shouldApplyQuotaCutoff, resolveMinRemainingPercent } from "./quotaPreflightPolicy";
 import { isCodexPaidCreditsEnabled } from "@/lib/providers/codexPaidCredits";
@@ -208,7 +209,12 @@ import {
   isEgressBucketedLockScope,
   egressBucketedLockProviders,
 } from "@omniroute/open-sse/config/providerErrorRules.ts";
-import { preflightQuota } from "@omniroute/open-sse/services/quotaPreflight.ts";
+import {
+  preflightQuota,
+  type QuotaWarnInfo,
+} from "@omniroute/open-sse/services/quotaPreflight.ts";
+import { notifyWebhookEvent } from "@/lib/webhookDispatcher";
+import { shouldNotifyWarn } from "@/lib/quota/warnNotificationDedup";
 import { resolveResilienceSettings } from "@/lib/resilience/settings";
 import { resolveModelLockoutSettings } from "@/lib/resilience/modelLockoutSettings";
 import {
@@ -311,7 +317,10 @@ import {
   mutateExclusiveConnectionLease,
 } from "./exclusiveConnectionLeasePolicy";
 import { readHeaderValue, type AuthRequestHeaders } from "./headerReader.ts";
-import { isRequestScopedServerFailure } from "./syntheticEmptyStream.ts";
+import {
+  isRequestScopedServerFailure,
+  isSyntheticEmptyStreamFailure,
+} from "./syntheticEmptyStream.ts";
 import { getM365ReasoningCapSiblings } from "@omniroute/open-sse/services/m365ErrorPolicy.ts";
 import {
   getOAuthSessionAvailability,
@@ -327,6 +336,15 @@ import {
 
 import { pickPreferredConnection } from "./connectionPreference";
 import { orderConnectionsForSelection } from "./connectionSelectionOrder.ts";
+
+// Buffer (remaining %) added on top of a window's cutoff to derive its early
+// "approaching cutoff" warn level. When a window has no real cutoff, this
+// value IS the warn level. Env: QUOTA_WARN_BUFFER_PERCENT (default 5).
+function resolveQuotaWarnBufferPercent(): number {
+  const raw = Number(process.env.QUOTA_WARN_BUFFER_PERCENT);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 100 ? raw : 5;
+}
+const QUOTA_WARN_BUFFER_PERCENT = resolveQuotaWarnBufferPercent();
 
 type JsonRecord = Record<string, unknown>;
 interface RecoverableConnectionState {
@@ -2945,12 +2963,35 @@ export async function getProviderCredentialsWithQuotaPreflight(
     }
     const resolveCutoff = (windowName: string | null) =>
       resolveMinRemainingPercent(provider, credentials, resilience.quotaPreflight, windowName);
+    // Warn level (remaining %) auto-derived from the cutoff plus a fixed
+    // buffer (QUOTA_WARN_BUFFER_PERCENT env). When no real cutoff is set for
+    // the window, the buffer itself IS the warn level. Never below the global
+    // warn floor so an operator who raised it globally still wins.
+    const resolveWarnRemainingPercent = (windowName: string | null): number => {
+      const cutoff = resolveCutoff(windowName);
+      const hasCutoff = cutoff > FACTORY_NO_OP_REMAINING_PERCENT;
+      const derived = hasCutoff ? cutoff + QUOTA_WARN_BUFFER_PERCENT : QUOTA_WARN_BUFFER_PERCENT;
+      return Math.min(100, Math.max(derived, warnThresholdPercent));
+    };
     // #6842: openrouter also needs requestedModel, for the :free-window check.
     // agy/antigravity need it so Claude weekly cannot cool a Gemini request.
     const modelAwarePreflight =
       provider === "codex" || provider === "openrouter" || isAntigravityQuotaProvider(provider);
     const preflightCredentials =
       requestedModel && modelAwarePreflight ? { ...credentials, requestedModel } : credentials;
+    const emitWarnWebhook = (info: QuotaWarnInfo): void => {
+      if (!shouldNotifyWarn(provider, connectionId, info.window, info.resetAt)) return;
+      notifyWebhookEvent("quota.exceeded", {
+        provider,
+        connectionId,
+        window: info.window,
+        remainingPct: Math.round(info.remainingPercent),
+        used: info.used,
+        limit: info.total,
+        resetAt: info.resetAt,
+        reason: "approaching-cutoff",
+      });
+    };
     let preflight;
     try {
       preflight = await preflightQuota(
@@ -2959,10 +3000,11 @@ export async function getProviderCredentialsWithQuotaPreflight(
         preflightCredentials as Record<string, unknown>,
         {
           resolveMinRemainingPercent: resolveCutoff,
-          resolveWarnRemainingPercent: () => warnThresholdPercent,
+          resolveWarnRemainingPercent,
           isConfiguredCutoff: (windowName) =>
             isConfiguredCutoff(provider, credentials, resilience.quotaPreflight, windowName),
-        }
+        },
+        emitWarnWebhook
       );
       if (preflight.proceed) await refreshAstraCatalog(credentials, connectionId);
     } catch (error) {
@@ -3565,6 +3607,26 @@ export async function markAccountUnavailable(
       log.info(
         "AUTH",
         `${connectionId.slice(0, 8)} codex chatgpt-model-unsupported 400 (${model}) — exact-model lock, rotating to the next account`
+      );
+      return { shouldFallback: true, cooldownMs: 0 };
+    }
+
+    // This 502 is synthesized by OmniRoute after an empty stream, not reported
+    // by the provider. It says nothing about account/model health, including
+    // Codex; keep any existing cooldown above, but never create a new one.
+    if (isSyntheticEmptyStreamFailure(status, errorText)) {
+      updateProviderConnection(connectionId, {
+        lastErrorType: "server_error",
+        lastError: model ? `Model ${model} server_error` : "Synthetic empty stream response",
+        lastErrorAt: new Date().toISOString(),
+        errorCode: status,
+      }).catch(() => {});
+      log.info(
+        "AUTH",
+        `Synthetic empty-stream error for ${provider ?? "unknown"}:${model ?? "n/a"} — ${status} server_error (no model lockout or account cooldown, connection stays active)`,
+        {
+          ...(options.correlationId ? { correlationId: options.correlationId } : {}),
+        }
       );
       return { shouldFallback: true, cooldownMs: 0 };
     }
