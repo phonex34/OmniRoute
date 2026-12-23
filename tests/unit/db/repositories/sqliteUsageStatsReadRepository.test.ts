@@ -107,6 +107,9 @@ test("getCacheUsageSnapshot keeps null counters and boolean flags", async () => 
       totalCachedTokens: null,
       totalCacheCreationTokens: null,
       cachedRequests: null,
+      cacheReadRequests: 0,
+      requestsWithKnownCacheRead: 0,
+      inputTokensWithKnownCacheRead: 0,
       estimated: false,
       totalCachedTokensComplete: true,
       totalCacheCreationTokensComplete: true,
@@ -125,6 +128,9 @@ test("getCacheUsageSnapshot keeps null counters and boolean flags", async () => 
     totalCachedTokens: 2,
     totalCacheCreationTokens: 3,
     cachedRequests: 2,
+    cacheReadRequests: 1,
+    requestsWithKnownCacheRead: 1,
+    inputTokensWithKnownCacheRead: 5,
     estimated: false,
     totalCachedTokensComplete: false,
     totalCacheCreationTokensComplete: true,
@@ -135,6 +141,9 @@ test("getCacheUsageSnapshot keeps null counters and boolean flags", async () => 
       provider: "a",
       totalRequests: 1,
       cachedRequests: 1,
+      cacheReadRequests: 0,
+      requestsWithKnownCacheRead: 0,
+      inputTokensWithKnownCacheRead: 0,
       inputTokens: 10,
       cachedTokens: null,
       cacheCreationTokens: 3,
@@ -220,6 +229,9 @@ test("listCacheTrend, sumTokensThisMonth and speed samples match the facades", a
 
   const trend = await reads.listCacheTrend(4);
   assert.equal(trend.length, 1);
+  assert.equal(trend[0].cacheReadRequests, 1);
+  assert.equal(trend[0].requestsWithKnownCacheRead, 4);
+  assert.equal(trend[0].inputTokensWithKnownCacheRead, 100);
   assert.deepEqual(
     (await cacheMetrics.getCacheTrend(4)).map((p) => [p.timestamp, p.requests]),
     trend.map((b) => [b.hour, b.requests])

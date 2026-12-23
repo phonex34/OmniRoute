@@ -12,6 +12,7 @@ import {
   type SlackConfig,
   type TelegramConfig,
   type DiscordConfig,
+  type MsTeamsConfig,
   type CustomConfig,
 } from "./steps/Step2ConfigureIntegration";
 import { Step3EventsAndTest } from "./steps/Step3EventsAndTest";
@@ -82,6 +83,7 @@ interface WizardState {
   slack: SlackConfig;
   telegram: TelegramConfig;
   discord: DiscordConfig;
+  msteams: MsTeamsConfig;
   custom: CustomConfig;
   events: string[];
   enabled: boolean;
@@ -93,6 +95,7 @@ const INITIAL: WizardState = {
   slack: { webhookUrl: "" },
   telegram: { botToken: "", chatId: "" },
   discord: { webhookUrl: "" },
+  msteams: { webhookUrl: "" },
   custom: { endpointUrl: "", secretKey: "" },
   events: ["*"],
   enabled: true,
@@ -107,6 +110,7 @@ function stateFromWebhook(webhook: WebhookItem | null | undefined): WizardState 
     slack: { webhookUrl: webhook.kind === "slack" ? webhook.url : "" },
     telegram: { botToken: "", chatId: webhook.kind === "telegram" ? webhook.url : "" },
     discord: { webhookUrl: webhook.kind === "discord" ? webhook.url : "" },
+    msteams: { webhookUrl: webhook.kind === "msteams" ? webhook.url : "" },
     custom: { endpointUrl: webhook.kind === "custom" ? webhook.url : "", secretKey: "" },
     events: webhook.events.length > 0 ? webhook.events : ["*"],
     enabled: webhook.enabled,
@@ -124,6 +128,7 @@ function step2Valid(state: WizardState, isEditing: boolean): boolean {
     );
   }
   if (kind === "discord") return webhookUrlProblem(state.discord.webhookUrl) === null;
+  if (kind === "msteams") return webhookUrlProblem(state.msteams.webhookUrl) === null;
   if (kind === "custom") {
     return (
       webhookUrlProblem(state.custom.endpointUrl) === null &&
@@ -221,6 +226,7 @@ export function AddWebhookWizard({
     const { kind } = state;
     if (kind === "slack") return { kind, url: state.slack.webhookUrl };
     if (kind === "discord") return { kind, url: state.discord.webhookUrl };
+    if (kind === "msteams") return { kind, url: state.msteams.webhookUrl };
     if (kind === "telegram") {
       const payload: Record<string, unknown> = { kind, url: state.telegram.chatId };
       if (state.telegram.botToken.trim()) {
@@ -400,10 +406,12 @@ export function AddWebhookWizard({
               slack={state.slack}
               telegram={state.telegram}
               discord={state.discord}
+              msteams={state.msteams}
               custom={state.custom}
               onChangeSlack={(v) => setState((s) => ({ ...s, slack: v }))}
               onChangeTelegram={(v) => setState((s) => ({ ...s, telegram: v }))}
               onChangeDiscord={(v) => setState((s) => ({ ...s, discord: v }))}
+              onChangeMsTeams={(v) => setState((s) => ({ ...s, msteams: v }))}
               onChangeCustom={(v) => setState((s) => ({ ...s, custom: v }))}
               t={t}
               isEditing={isEditing}

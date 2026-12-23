@@ -381,6 +381,7 @@ export function getAccountCostRows(rawSource: string, params: AnalyticsParams): 
         LOWER(provider) as provider,
         LOWER(model) as model,
         COALESCE(NULLIF(service_tier, ''), 'standard') as serviceTier,
+        COALESCE(tokens_input, 0) as pricingInputTokens,
         COALESCE(SUM(tokens_input), 0) as promptTokens,
         COALESCE(SUM(tokens_output), 0) as completionTokens,
         COALESCE(SUM(tokens_cache_read), 0) as cacheReadTokens,
@@ -388,7 +389,7 @@ export function getAccountCostRows(rawSource: string, params: AnalyticsParams): 
         COALESCE(SUM(tokens_reasoning), 0) as reasoningTokens,
         ${RAW_SOURCE_COST_SUMS}
       FROM ${rawSource} AS _r
-      GROUP BY DATE(timestamp), accountKey, LOWER(provider), LOWER(model), serviceTier
+      GROUP BY DATE(timestamp), accountKey, LOWER(provider), LOWER(model), serviceTier, pricingInputTokens
     `
     )
     .all(params) as AccountCostRow[];
@@ -534,6 +535,7 @@ export function getApiKeyUsageRows(
         LOWER(provider) as provider,
         LOWER(model) as model,
         COALESCE(NULLIF(service_tier, ''), 'standard') as serviceTier,
+        COALESCE(tokens_input, 0) as pricingInputTokens,
         COALESCE(SUM(requests), 0) as requests,
         COALESCE(SUM(tokens_input), 0) as promptTokens,
         COALESCE(SUM(tokens_output), 0) as completionTokens,
@@ -543,7 +545,7 @@ export function getApiKeyUsageRows(
         COALESCE(SUM(tokens_total), 0) as totalTokens,
         ${RAW_SOURCE_COST_SUMS}
       ${from}
-      GROUP BY ${date}, COALESCE(NULLIF(api_key_id, ''), NULLIF(api_key_name, ''), 'unknown'), NULLIF(api_key_id, ''), LOWER(provider), LOWER(model), serviceTier
+      GROUP BY ${date}, COALESCE(NULLIF(api_key_id, ''), NULLIF(api_key_name, ''), 'unknown'), NULLIF(api_key_id, ''), LOWER(provider), LOWER(model), serviceTier, pricingInputTokens
       ORDER BY date ASC
     `,
     false

@@ -49,6 +49,7 @@ import {
 import ProviderQuotaVisibilityToggle from "./ProviderQuotaVisibilityToggle";
 import CodexPingNowButton from "./CodexPingNowButton";
 import { formatApiKeyLast4 } from "@/shared/utils/apiKeyMask";
+import AddAccountToCombosModal from "@/app/(dashboard)/dashboard/combos/AddAccountToCombosModal";
 
 // ---------------------------------------------------------------------------
 // Types (exported so the client can reference them without re-importing)
@@ -196,6 +197,8 @@ export default function ConnectionRow({
   onRefreshQuota,
 }: ConnectionRowProps) {
   const t = useTranslations("providers");
+  const [addToCombosOpen, setAddToCombosOpen] = useState(false);
+  const addToCombosLabel = providerText(t, "addAccountRowAction", "Add to combos…");
   const isChatGpt = connection.provider === "chatgpt";
   const chatGptRenewsAutomatically = isChatGpt && connection.testStatus === "active";
   const locale = useLocale();
@@ -970,6 +973,25 @@ export default function ConnectionRow({
               >
                 <Icon name="verified_user" size={18} />
               </a>
+            )}
+            {connection.id && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                tone="muted"
+                icon="playlist_add"
+                onClick={() => setAddToCombosOpen(true)}
+                className="size-7 min-h-7 rounded hover:bg-bg-subtle hover:text-primary"
+                title={addToCombosLabel}
+                aria-label={addToCombosLabel}
+              />
+            )}
+            {addToCombosOpen && connection.id && (
+              <AddAccountToCombosModal
+                isOpen
+                onClose={() => setAddToCombosOpen(false)}
+                initialConnectionId={connection.id}
+              />
             )}
             <Button
               variant="ghost"
