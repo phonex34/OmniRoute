@@ -27,6 +27,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useDisplayTimeZone } from "@/shared/hooks/useDisplayTimeZone";
 import { matchesSearch } from "@/shared/utils/turkishText";
 import ApiKeyFilterBar from "./components/ApiKeyFilterBar";
+import { ApiKeyTeamLink, useApiKeyTeams } from "./components/apiKeyTeams";
 import QuickKeyPermissionControls from "./components/QuickKeyPermissionControls";
 import KeyPolicySixTabEditor from "./components/KeyPolicySixTabEditor";
 import KeyExpiryQuickPicker from "./components/KeyExpiryQuickPicker";
@@ -145,6 +146,7 @@ export default function ApiManagerPageClient() {
   const [statusFilter, setStatusFilter] = useState<KeyStatus | null>(null);
   const [typeFilter, setTypeFilter] = useState<KeyType | null>(null);
   const [quotaPoolGroup, setQuotaPoolGroup] = useState<Record<string, string>>({});
+  const keyTeams = useApiKeyTeams();
 
   // Key Templates library + Save as Template + Create Key policy state
   const [saveTemplateSource, setSaveTemplateSource] = useState<ApiKey | null>(null);
@@ -785,6 +787,9 @@ export default function ApiManagerPageClient() {
                         {key.name}
                       </span>
                     </div>
+                    {keyTeams[key.id] && (
+                      <ApiKeyTeamLink team={keyTeams[key.id]} className="ml-[22px] mt-0.5" />
+                    )}
                   </TableCell>
                   <TableCell className="max-w-64">
                     <div className="flex items-center gap-1.5">

@@ -14,13 +14,11 @@ export async function getCacheMetrics() {
 
   try {
     const {
-      totals,
+      totals: totalsRow,
       allRequests,
       byProvider: byProviderRows,
       byStrategy: byStrategyRows,
     } = usageStatsRepositories.legacySync.getCacheUsageSnapshot(db);
-    const totalsRow = totals ?? undefined;
-
     const tokensSaved = totalsRow?.totalCachedTokens ?? null;
 
     const AVG_INPUT_PRICE_PER_MILLION = 3;
@@ -45,6 +43,9 @@ export async function getCacheMetrics() {
         cacheCreationTokens: number | null;
         cachedTokensComplete: boolean;
         cacheCreationTokensComplete: boolean;
+        cacheReadRequests: number;
+        requestsWithKnownCacheRead: number;
+        inputTokensWithKnownCacheRead: number;
       }
     > = {};
     for (const row of byProviderRows) {
@@ -58,6 +59,9 @@ export async function getCacheMetrics() {
         cacheCreationTokens: row.cacheCreationTokens,
         cachedTokensComplete: row.cachedTokensComplete,
         cacheCreationTokensComplete: row.cacheCreationTokensComplete,
+        cacheReadRequests: row.cacheReadRequests || 0,
+        requestsWithKnownCacheRead: row.requestsWithKnownCacheRead || 0,
+        inputTokensWithKnownCacheRead: row.inputTokensWithKnownCacheRead || 0,
       };
     }
 
@@ -78,11 +82,11 @@ export async function getCacheMetrics() {
       byStrategy[row.strategy] = {
         requests: row.requests,
         inputTokens: row.inputTokens || 0,
-        estimated: row.estimated,
+        estimated: Boolean(row.estimated),
         cachedTokens: row.cachedTokens,
         cacheCreationTokens: row.cacheCreationTokens,
-        cachedTokensComplete: row.cachedTokensComplete,
-        cacheCreationTokensComplete: row.cacheCreationTokensComplete,
+        cachedTokensComplete: Boolean(row.cachedTokensComplete),
+        cacheCreationTokensComplete: Boolean(row.cacheCreationTokensComplete),
       };
     }
 
@@ -90,6 +94,9 @@ export async function getCacheMetrics() {
       estimated: Boolean(totalsRow?.estimated),
       totalRequests: allRequests || totalsRow?.totalRequests || 0,
       requestsWithCacheControl: totalsRow?.cachedRequests || 0,
+      cacheReadRequests: totalsRow?.cacheReadRequests || 0,
+      requestsWithKnownCacheRead: totalsRow?.requestsWithKnownCacheRead || 0,
+      inputTokensWithKnownCacheRead: totalsRow?.inputTokensWithKnownCacheRead || 0,
       totalInputTokens: totalsRow?.totalInputTokens || 0,
       totalCachedTokens: totalsRow?.totalCachedTokens ?? null,
       totalCacheCreationTokens: totalsRow?.totalCacheCreationTokens ?? null,
@@ -108,6 +115,9 @@ export async function getCacheMetrics() {
       estimated: false,
       totalRequests: 0,
       requestsWithCacheControl: 0,
+      cacheReadRequests: 0,
+      requestsWithKnownCacheRead: 0,
+      inputTokensWithKnownCacheRead: 0,
       totalInputTokens: 0,
       totalCachedTokens: null,
       totalCacheCreationTokens: null,
@@ -139,6 +149,11 @@ export interface CacheTrendPoint {
   cacheCreationTokens: number | null;
   cachedTokensComplete: boolean;
   cacheCreationTokensComplete: boolean;
+  /** Rows that read from cache; numerator of the rate over the known denominator. */
+  cacheReadRequests: number;
+  /** Rows whose cache-read counter was reported; the reuse/rate denominators. */
+  requestsWithKnownCacheRead: number;
+  inputTokensWithKnownCacheRead: number;
 }
 
 export async function getCacheTrend(hours = 24): Promise<CacheTrendPoint[]> {
@@ -155,8 +170,11 @@ export async function getCacheTrend(hours = 24): Promise<CacheTrendPoint[]> {
       inputTokens: r.inputTokens || 0,
       cachedTokens: r.cachedTokens,
       cacheCreationTokens: r.cacheCreationTokens,
-      cachedTokensComplete: r.cachedTokensComplete,
-      cacheCreationTokensComplete: r.cacheCreationTokensComplete,
+      cachedTokensComplete: Boolean(r.cachedTokensComplete),
+      cacheCreationTokensComplete: Boolean(r.cacheCreationTokensComplete),
+      cacheReadRequests: r.cacheReadRequests || 0,
+      requestsWithKnownCacheRead: r.requestsWithKnownCacheRead || 0,
+      inputTokensWithKnownCacheRead: r.inputTokensWithKnownCacheRead || 0,
     }));
   } catch (error) {
     console.error("Failed to fetch cache trend:", error);

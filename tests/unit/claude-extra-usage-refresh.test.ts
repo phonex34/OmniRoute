@@ -20,7 +20,7 @@ export function fetchLiveProviderLimits(id: string) {
   return pending.promise;
 }
 
-test("Claude usage checks eligibility before handling refresh failures", async () => {
+test("Claude usage checks eligibility before handling refresh failures", async (t) => {
   const mocked = new Set<string>();
   const hook = registerHooks({
     resolve(specifier, context, next) {
@@ -48,6 +48,16 @@ test("Claude usage checks eligibility before handling refresh failures", async (
   const sync = (connectionId: string, providerSpecificData = "enabled") =>
     maybeSyncClaudeExtraUsageState({ provider: "claude", connectionId, providerSpecificData, log });
 
+  const previous = process.env.CLAUDE_EXTRA_USAGE_LIVE_SYNC_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CLAUDE_EXTRA_USAGE_LIVE_SYNC_ENABLED;
+    else process.env.CLAUDE_EXTRA_USAGE_LIVE_SYNC_ENABLED = previous;
+  });
+  delete process.env.CLAUDE_EXTRA_USAGE_LIVE_SYNC_ENABLED;
+  await sync("skip", "throw");
+  assert.deepEqual(events, []);
+
+  process.env.CLAUDE_EXTRA_USAGE_LIVE_SYNC_ENABLED = "true";
   await sync("");
   assert.deepEqual(events, []);
   await sync("skip", "disabled");

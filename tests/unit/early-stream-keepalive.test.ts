@@ -918,7 +918,7 @@ test("client abort before the deadline emits no error frame and no deadline warn
 // Proxy — every /v1/chat/completions, /v1/messages and /v1/responses call
 // 500'd with an empty body. The wrapper must accept that Proxy and keep the
 // request intact and abortable.
-test("withDeadlineSignal accepts the Proxy-wrapped request Next.js passes to route handlers", async () => {
+test("withDeadlineSignal accepts the Proxy-wrapped request Next.js passes to route handlers", async (t) => {
   const clientController = new AbortController();
   const payload = JSON.stringify({ model: "claude-opus-5", stream: true, messages: [] });
   const inner = new Request("http://localhost/v1/messages?beta=true", {
@@ -933,6 +933,7 @@ test("withDeadlineSignal accepts the Proxy-wrapped request Next.js passes to rou
   });
 
   const { wrappedReq, deadlineController } = withDeadlineSignal(nextStyleProxy);
+  t.after(() => releaseDeadlineController(deadlineController));
 
   assert.equal(wrappedReq.method, "POST");
   assert.equal(wrappedReq.url, "http://localhost/v1/messages?beta=true");
@@ -945,12 +946,13 @@ test("withDeadlineSignal accepts the Proxy-wrapped request Next.js passes to rou
   assert.equal(deadlineController.signal.aborted, false);
 });
 
-test("withDeadlineSignal keeps a bodyless GET intact", async () => {
-  const { wrappedReq } = withDeadlineSignal(
+test("withDeadlineSignal keeps a bodyless GET intact", async (t) => {
+  const { wrappedReq, deadlineController } = withDeadlineSignal(
     new Proxy(new Request("http://localhost/v1/models"), {
       get: (target, prop) => Reflect.get(target, prop, target),
     })
   );
+  t.after(() => releaseDeadlineController(deadlineController));
   assert.equal(wrappedReq.method, "GET");
   assert.equal(wrappedReq.body, null);
 });
