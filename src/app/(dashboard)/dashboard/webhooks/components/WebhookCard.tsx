@@ -7,7 +7,7 @@ import Icon from "@/shared/components/Icon";
 import { Spinner } from "@/shared/components/Loading";
 import { WebhookDeliveriesPanel } from "./WebhookDeliveriesPanel";
 
-export type WebhookKind = "slack" | "telegram" | "discord" | "custom";
+export type WebhookKind = "slack" | "telegram" | "discord" | "msteams" | "custom";
 
 export interface WebhookItem {
   id: string;
@@ -28,6 +28,7 @@ const KIND_ICONS: Record<WebhookKind, string> = {
   slack: "chat",
   telegram: "send",
   discord: "forum",
+  msteams: "groups",
   custom: "webhook",
 };
 
@@ -35,6 +36,7 @@ const KIND_COLORS: Record<WebhookKind, string> = {
   slack: "text-chart-1",
   telegram: "text-chart-2",
   discord: "text-chart-3",
+  msteams: "text-chart-5",
   custom: "text-chart-4",
 };
 
@@ -48,7 +50,9 @@ interface WebhookCardProps {
   webhook: WebhookItem;
   t: (key: string, opts?: Record<string, unknown>) => string;
   testingId: string | null;
+  sendingUsageId?: string | null;
   onTest: (wh: WebhookItem) => void;
+  onSendUsage?: (wh: WebhookItem) => void;
   onToggleEnabled: (wh: WebhookItem) => void;
   onEdit: (wh: WebhookItem) => void;
   onDelete: (wh: WebhookItem) => void;
@@ -58,7 +62,9 @@ export function WebhookCard({
   webhook,
   t,
   testingId,
+  sendingUsageId,
   onTest,
+  onSendUsage,
   onToggleEnabled,
   onEdit,
   onDelete,
@@ -66,28 +72,38 @@ export function WebhookCard({
   const [expanded, setExpanded] = useState(false);
   const status = getStatus(webhook);
   const isTesting = testingId === webhook.id;
+  const isSendingUsage = sendingUsageId === webhook.id;
 
   return (
     <div className="rounded-xl border border-border bg-surface">
-      <div className="flex items-center gap-3 p-4">
-        <Icon
-          name={KIND_ICONS[webhook.kind]}
-          size={22}
-          className={`shrink-0 ${KIND_COLORS[webhook.kind]}`}
-        />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-text-main">
-            {webhook.description || t("unnamedWebhook")}
-          </p>
-          <p className="truncate text-xs text-text-muted">{webhook.url}</p>
+      <div className="flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-center">
+        <div className="flex min-w-0 flex-1 basis-0 items-center gap-3">
+          <Icon
+            name={KIND_ICONS[webhook.kind]}
+            size={22}
+            className={`shrink-0 ${KIND_COLORS[webhook.kind]}`}
+          />
+          <div className="min-w-0 flex-1">
+            <p
+              className="truncate text-sm font-semibold text-text-main"
+              title={webhook.description || t("unnamedWebhook")}
+            >
+              <span aria-hidden="true">{webhook.description || t("unnamedWebhook")}</span>
+              <span className="sr-only">{webhook.description || t("unnamedWebhook")}</span>
+            </p>
+            <p className="truncate text-xs text-text-muted" title={webhook.url}>
+              <span aria-hidden="true">{webhook.url}</span>
+              <span className="sr-only">{webhook.url}</span>
+            </p>
+          </div>
+          <Badge
+            className="shrink-0"
+            variant={status === "active" ? "success" : status === "errored" ? "error" : "default"}
+          >
+            {t(status)}
+          </Badge>
         </div>
-        <Badge
-          className="shrink-0"
-          variant={status === "active" ? "success" : status === "errored" ? "error" : "default"}
-        >
-          {t(status)}
-        </Badge>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center gap-1 sm:ml-auto sm:justify-end">
           <Button
             variant="ghost"
             size="icon"
@@ -98,6 +114,22 @@ export function WebhookCard({
           >
             {isTesting ? <Spinner decorative size="sm" /> : <Icon name="send" size={18} />}
           </Button>
+          {onSendUsage && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => onSendUsage(webhook)}
+              disabled={isSendingUsage}
+              title={t("sendUsage")}
+              aria-label={t("sendUsage")}
+            >
+              {isSendingUsage ? (
+                <Spinner decorative size="sm" />
+              ) : (
+                <Icon name="monitoring" size={18} />
+              )}
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon"
