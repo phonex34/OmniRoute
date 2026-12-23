@@ -99,6 +99,7 @@ import {
   stampNativeResponsesPassthroughBody,
   connectionPreservesAgentMessageItems,
   redactPassthroughThinkingSignatures,
+  sanitizeClaudePassthroughThinkingBlocks,
   isClaudeCodeSemanticPassthroughRequest,
 } from "./chatCore/passthroughHelpers.ts";
 
@@ -116,6 +117,7 @@ export {
   shouldUseNativeCodexPassthrough,
   shouldUseNativeXaiResponsesPassthrough,
   redactPassthroughThinkingSignatures,
+  sanitizeClaudePassthroughThinkingBlocks,
   isClaudeCodeSemanticPassthroughRequest,
   buildStreamingResponseHeaders,
   stripStaleForwardingHeaders,
@@ -150,6 +152,7 @@ import { applyCustomSystemPrompt } from "./chatCore/customSystemPrompt.ts";
 import { applyProviderSystemTransforms } from "../services/systemTransforms.ts";
 import { translateRequest } from "../translator/index.ts";
 import { applyReasoningRuleDirective } from "@/lib/reasoningRouting/policy";
+import { getClaudeCodeCompatibleRequestDefaults } from "@/lib/providers/requestDefaults";
 import { withReasoningRuleContext } from "../utils/reasoningRuleContext.ts";
 import { FORMATS } from "../translator/formats.ts";
 import { claudeEffortRemap } from "../translator/request/openai-to-claude/thinkingConfig.ts";
@@ -174,6 +177,7 @@ import { createPreparedRequestLogger } from "../utils/providerRequestLogging.ts"
 import { summarizeToolSources } from "../utils/toolSources.ts";
 import { applyClaudeEffortVariant } from "./chatCore/claudeEffortVariant.ts";
 import { applyKimiCodingEffortVariant } from "./chatCore/kimiCodingEffortVariant.ts";
+import { applyThinkingSuffixVariant } from "./chatCore/thinkingSuffixVariant.ts";
 import {
   getStripTypesForProviderModel,
   stripIncompatibleMessageContent,
@@ -1153,6 +1157,25 @@ async function handleChatCoreInner({
     provider,
     targetFormat
   );
+  // Thinking-suffix (Point 2): inject provider-native thinking config for THIS target from
+  // a model-name suffix — the pool suffix stashed at chat.ts (Point 1) or a suffix on a bare
+  // single-model request. Runs once per target (pools re-enter handleChatCore per target) so
+  // each target's format gets the correct wiring, and BEFORE the summarizeThinking display
+  // patch so that patch can add display:"summarized". Mirrors applyClaudeEffortVariant.
+  {
+    const thinkingVariant = applyThinkingSuffixVariant({
+      provider,
+      effectiveModel,
+      body,
+      sourceFormat,
+      targetFormat,
+    });
+    effectiveModel = thinkingVariant.effectiveModel;
+    if (thinkingVariant.log) {
+      log?.info?.("THINKING-SUFFIX", thinkingVariant.log);
+    }
+  }
+
   // Track pending requests before slower optional enrichment (settings, logging,
   // compression) so internal usage/runtime counters stay accurate even when
   // upstream never returns response headers.
@@ -2966,6 +2989,9 @@ async function handleChatCoreInner({
         targetFormat,
         preserveCacheControl,
         connectionCacheOverride,
+        summarizeThinking:
+          getClaudeCodeCompatibleRequestDefaults(credentials?.providerSpecificData)
+            .summarizeThinking === true,
         normalizeClaudeUpstreamMessages,
         applyReasoningRuleDirective,
         log,
@@ -4375,6 +4401,7 @@ async function handleChatCoreInner({
     forcedConnectionId,
     usedConnectionIds,
     apiKeyInfo,
+    nativeCodexPassthrough,
     attachCompressionUsageReceiptAfterAnalytics,
     body,
     bodyForCacheWrite,
