@@ -66,7 +66,14 @@ test("pricing keyed by the internal node id resolves from the routing prefix (#2
   assert.deepEqual(await pricing.getPricingForModel(PREFIX, MODEL), { input: 3, output: 4 });
 });
 
-test("an unpriced node still resolves null (#22027)", async () => {
+test("a configured compatible node uses the fallback estimate by id or prefix", async () => {
   await seedNode();
+  const estimate = { input: 2, output: 10, cached: 0.1, reasoning: 10, cache_creation: 2.5 };
+  assert.deepEqual(await pricing.getPricingForModel(NODE_ID, "missing-model"), estimate);
+  assert.deepEqual(await pricing.getPricingForModel(PREFIX, "missing-model"), estimate);
+});
+
+test("an unknown provider still resolves null rather than receiving an estimate", async () => {
   assert.equal(await pricing.getPricingForModel(NODE_ID, "missing-model"), null);
+  assert.equal(await pricing.getPricingForModel(PREFIX, "missing-model"), null);
 });
