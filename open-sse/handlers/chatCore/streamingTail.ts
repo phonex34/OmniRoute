@@ -9,7 +9,7 @@ import {
 } from "../../utils/droppedRequestFields.ts";
 import { MOVED_SCHEMA_FIELD } from "../../utils/jsonSchemaPrompt.ts";
 import { readStreamBuyerCost } from "../../utils/buyerCostMicro.ts";
-import { inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
+import { hasTrustedEmptyTurn, inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
 import { getCodexClientSessionId } from "../../config/codexIdentity.ts";
 import { getSourcedTokenLimit } from "../../services/contextManager.ts";
 import { modelAfterFamilyFallback } from "../../services/modelFamilyFallbackPolicy.ts";
@@ -73,6 +73,8 @@ import {
   isStreamMaskingActive,
   resolvePiiGate,
 } from "./streamingPipeline.ts";
+import { codexOpaqueResponsesReplayStore } from "../../services/codexOpaqueResponsesReplayStore.ts";
+import type { CodexOpaqueResponsesReplayContext } from "./codexOpaqueResponsesReplayCapture.ts";
 import { scheduleStreamingQuotaShareConsumption } from "./streamingQuotaShare.ts";
 import { assembleStreamingResponseHeaders } from "./streamingResponseHeaders.ts";
 import { storeStreamingSemanticCacheResponse } from "./streamingSemanticCacheStore.ts";
@@ -97,7 +99,7 @@ import {
   isClaudeEmptyStreamPreflightEnabled,
   shouldArmEmptyStreamContentProbe,
 } from "../../services/streamRecovery.ts";
-import { getProviderCredentials } from "@/sse/services/auth";
+import { extractSessionAffinityKey, getProviderCredentials } from "@/sse/services/auth";
 import {
   isCredentialTransformEnabled,
   resolveCredentialGate,
@@ -171,6 +173,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
     memorySettings,
     model,
     modelInfo,
+    nativeCodexPassthrough,
     onRequestSuccess,
     onStreamFailure: unfencedStreamFailure,
     pendingConnId,
@@ -925,7 +928,9 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       // Responses → Chat clients receive standard tool definitions, so leave
       // `toolSearchToolNames` to `createSSEStream` callers below instead of growing
       // `createSSETransformStreamWithLogger` arity.
-      pendingRequestOwner ?? pendingRequestId
+      pendingRequestOwner ?? pendingRequestId,
+      sessionScopeOf(reasoningCacheScope),
+      () => hasTrustedEmptyTurn(providerResponse)
     );
   } else if (needsTranslation(targetFormat, clientResponseFormat)) {
     // Standard translation for other providers
@@ -968,6 +973,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       clientToolChoice: body ? ((body as Record<string, unknown>).tool_choice ?? null) : undefined,
       pendingRequestId: pendingRequestOwner ?? pendingRequestId,
       sessionKey: sessionScopeOf(reasoningCacheScope),
+      trustedEmptyTurn: () => hasTrustedEmptyTurn(providerResponse),
     });
   } else {
     log?.debug?.("STREAM", `Standard passthrough mode`);
@@ -1016,6 +1022,19 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
     credentialDisabledGuardrails: credentialGate.credentialDisabledGuardrails,
     piiDisabledGuardrails: piiGate.piiDisabledGuardrails,
   });
+  const codexOpaqueResponsesReplay: CodexOpaqueResponsesReplayContext | undefined =
+    provider === "codex" && targetFormat === FORMATS.OPENAI_RESPONSES && !nativeCodexPassthrough
+      ? (() => {
+          const sessionId = extractSessionAffinityKey(body, clientRawRequest?.headers);
+          return sessionId && !sessionId.startsWith("input:sha256:") && effectiveModel
+            ? {
+                model: effectiveModel,
+                sessionId,
+                store: (value) => codexOpaqueResponsesReplayStore.appendTurn(value),
+              }
+            : undefined;
+        })()
+      : undefined;
   const finalStream = assembleStreamingPipeline({
     providerResponse,
     transformStream,
@@ -1045,6 +1064,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       model,
       credentials
     ),
+    codexOpaqueResponsesReplay,
   });
   const replayableStream = bufferGeminiMessagesReplay(
     finalStream,

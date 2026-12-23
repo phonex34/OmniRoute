@@ -11,6 +11,10 @@ import { DEFAULT_THINKING_CLAUDE_SIGNATURE } from "../../config/defaultThinkingS
 import { isResponsesEndpointPath } from "../../utils/responsesEndpoint.ts";
 import { mergeClientAnthropicBeta } from "../../config/anthropicHeaders.ts";
 import { getHeaderValueCaseInsensitive } from "./headers.ts";
+import {
+  isClaudeSignatureReplaySafeForModel,
+  isStructurallyValidClaudeThinkingSignature,
+} from "../../utils/claudeThinkingSignature.ts";
 
 export { isResponsesEndpointPath };
 
@@ -649,6 +653,74 @@ export async function executeWithAnthropicThinkingSignatureRecovery<T>(args: {
     retried: true,
     recoveryBody: fullBody,
   };
+}
+
+function isCrossModelClaudeThinkingBlock(
+  block: Record<string, unknown>,
+  targetModel: string | null | undefined
+): boolean {
+  return (
+    block.type === "thinking" &&
+    isStructurallyValidClaudeThinkingSignature(block.signature) &&
+    !isClaudeSignatureReplaySafeForModel(block.signature, targetModel)
+  );
+}
+
+/**
+ * Drop replayed thinking blocks on the Anthropic-native Claude passthrough that are
+ * provably unsafe for the target model, never rewriting a block in place (Anthropic
+ * rejects modified thinking blocks in the latest assistant turn, #3775).
+ *
+ * Dropped:
+ *   - unsigned `thinking` / payload-less `redacted_thinking` (never issued by Anthropic,
+ *     see {@link dropUnsignedPassthroughThinkingBlocks}, #12917);
+ *   - `thinking` whose signature decodes as a Claude signature tagged with a model other
+ *     than `targetModel` — a combo hopping claude-opus → claude-sonnet would otherwise
+ *     replay a model-bound signature and get 400 "Invalid signature" (#2454).
+ *
+ * Everything else (including opaque signatures and `redacted_thinking` data, which
+ * Anthropic validates server-side) is kept verbatim. Messages emptied by the drop are
+ * removed so no empty `content: []` reaches Anthropic. Returns the same array reference
+ * when nothing needed dropping.
+ */
+export function sanitizeClaudePassthroughThinkingBlocks(
+  messages: unknown,
+  targetModel: string | null | undefined
+): unknown {
+  if (!Array.isArray(messages) || messages.length === 0) return messages;
+
+  let mutated = false;
+  const out: unknown[] = [];
+
+  for (const msg of messages) {
+    const m = msg as { role?: unknown; content?: unknown } | null;
+    if (!m || typeof m !== "object" || m.role !== "assistant" || !Array.isArray(m.content)) {
+      out.push(msg);
+      continue;
+    }
+
+    const blocks = m.content as Array<Record<string, unknown>>;
+    let contentMutated = false;
+    const kept = blocks.filter((block) => {
+      if (!block || typeof block !== "object") return true;
+      if (isUnsignedThinkingBlock(block) || isCrossModelClaudeThinkingBlock(block, targetModel)) {
+        contentMutated = true;
+        return false;
+      }
+      return true;
+    });
+
+    if (!contentMutated) {
+      out.push(msg);
+      continue;
+    }
+
+    mutated = true;
+    if (kept.length === 0) continue;
+    out.push({ ...m, content: kept });
+  }
+
+  return mutated ? out : messages;
 }
 
 export function isClaudeCodeSemanticPassthroughRequest({
