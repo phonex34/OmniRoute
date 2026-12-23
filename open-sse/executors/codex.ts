@@ -14,6 +14,7 @@ import { newestChromeProfile } from "../utils/browserProfiles.ts";
 import { getApiKeyCodexServiceTier } from "../../src/lib/providers/codexApiKeyServiceMode";
 import { buildErrorBody } from "../utils/error.ts";
 import { containsMediaKind } from "../utils/mediaParts.ts";
+import { extractSessionAffinityKey } from "@/sse/services/sessionAffinityPin";
 import {
   getCodexModelScope,
   getCodexRateLimitKey,
@@ -66,6 +67,10 @@ import { applyReasoningInputPolicy } from "../services/reasoningInputPolicy.ts";
 import { getForcedReasoningEffort } from "../utils/reasoningRuleContext.ts";
 import { normalizeCodexVerbosity } from "../services/codexVerbosity.ts";
 import { getThinkingBudgetConfig, ThinkingMode } from "../services/thinkingBudget.ts";
+import {
+  codexOpaqueResponsesReplayStore,
+  type CodexOpaqueResponsesReplayItem,
+} from "../services/codexOpaqueResponsesReplayStore.ts";
 import { CORS_HEADERS } from "../utils/cors.ts";
 import { projectCodexPublicError } from "../utils/codexPublicError.ts";
 import { classifyProviderSafetyError } from "../utils/providerSafety.ts";
@@ -76,6 +81,7 @@ import {
 } from "../utils/responsesSequence.ts";
 import { inspectCodexSsePeek } from "./codex/ssePeekFailure.ts";
 import { normalizeCodexResponsesInput } from "../utils/responsesInputNormalization.ts";
+import { generateToolCallId } from "../translator/helpers/toolCallHelper.ts";
 import * as prl from "../utils/providerRequestLogging.ts";
 import { loadCodexWreqModule } from "./codex/wreqLoader.ts";
 // Quota parsing/scheduling extracted to a pure leaf; re-exported for the
@@ -121,6 +127,24 @@ type WreqWebSocket = {
 };
 type WebsocketFn = (url: string, opts?: Record<string, unknown>) => Promise<WreqWebSocket>;
 type ResponsesMessageInput = { role?: unknown; phase?: unknown; content?: unknown };
+type ResponsesInputItem = Record<string, unknown>;
+
+type CursorContentPart = {
+  type?: unknown;
+  id?: unknown;
+  name?: unknown;
+  input?: unknown;
+  tool_use_id?: unknown;
+  content?: unknown;
+  image_url?: unknown;
+  image?: unknown;
+  source?: unknown;
+  detail?: unknown;
+  text?: unknown;
+  url?: unknown;
+  data?: unknown;
+  media_type?: unknown;
+};
 
 let _websocketFn: WebsocketFn | null = null;
 let _wreqChecked = false;
@@ -295,6 +319,188 @@ function convertSystemToDeveloperRole(body: Record<string, unknown>): void {
   }
 }
 
+type CodexOpaqueReplayProvenance = {
+  readonly model: string;
+  readonly sessionId: string;
+  readonly expectedTurnMarker: string;
+};
+
+type CodexReplayRecoveryContext = {
+  replayEnabled: boolean;
+  provenance: CodexOpaqueReplayProvenance | null;
+};
+
+const codexReplayRecoveryContexts = new WeakMap<object, CodexReplayRecoveryContext>();
+
+function getCodexReplayRecoveryContext(body: unknown): CodexReplayRecoveryContext | null {
+  return body !== null && typeof body === "object" && !Array.isArray(body)
+    ? (codexReplayRecoveryContexts.get(body) ?? null)
+    : null;
+}
+
+function setCodexReplayRecoveryContext(body: unknown, context: CodexReplayRecoveryContext): void {
+  if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+    codexReplayRecoveryContexts.set(body, context);
+  }
+}
+
+async function isCodexStalePrivateReplayError(response: Response): Promise<boolean> {
+  const text = await response.clone().text();
+  try {
+    const body: unknown = JSON.parse(text);
+    return hasCodexStalePrivateReplayMessage(body);
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
+function hasCodexStalePrivateReplayMessage(body: unknown): boolean {
+  if (typeof body === "string") {
+    return /invalid signature in thinking block|invalid_encrypted_content/i.test(body);
+  }
+  if (!body || typeof body !== "object") return false;
+  if (Array.isArray(body)) return body.some(hasCodexStalePrivateReplayMessage);
+  return Object.values(body).some(hasCodexStalePrivateReplayMessage);
+}
+
+function injectCodexOpaqueResponsesReplay(
+  body: Record<string, unknown>,
+  model: string,
+  sessionId: string | null
+): CodexOpaqueReplayProvenance | null {
+  if (!sessionId || !Array.isArray(body.input)) return null;
+
+  const replayChain = codexOpaqueResponsesReplayStore.getChain({ model, sessionId });
+  if (!replayChain) return null;
+
+  let provenance: CodexOpaqueReplayProvenance | null = null;
+  const currentOutputIds = collectCurrentCodexToolOutputIds(body.input);
+  const replayedCallIds = new Set<string>();
+  for (const turn of replayChain.turns) {
+    const fragment = toEligibleCodexReplayFragment(turn.items, {
+      currentInput: body.input,
+      currentOutputIds,
+      replayedCallIds,
+    });
+    if (!fragment) continue;
+
+    const outputIndex = findCurrentCodexToolOutputIndex(body.input, fragment.callId);
+    if (outputIndex === -1) continue;
+    body.input.splice(outputIndex, 0, ...fragment.items);
+    provenance = { model, sessionId, expectedTurnMarker: turn.turnMarker };
+  }
+  return provenance;
+}
+
+type CodexReplayFragment = {
+  readonly callId: string;
+  readonly items: readonly ResponsesInputItem[];
+};
+
+function collectCurrentCodexToolOutputIds(input: readonly unknown[]): ReadonlySet<string> {
+  const callIds = new Set<string>();
+  for (const item of input) {
+    const record = toResponsesInputItem(item);
+    if (!record) continue;
+    const callId = getCodexToolOutputCallId(record);
+    if (callId) callIds.add(callId);
+  }
+  return callIds;
+}
+
+type CodexReplayEligibility = {
+  readonly currentInput: readonly unknown[];
+  readonly currentOutputIds: ReadonlySet<string>;
+  readonly replayedCallIds: Set<string>;
+};
+
+function toEligibleCodexReplayFragment(
+  items: readonly CodexOpaqueResponsesReplayItem[],
+  eligibility: CodexReplayEligibility
+): CodexReplayFragment | null {
+  const { currentInput, currentOutputIds, replayedCallIds } = eligibility;
+  const call = items.find(isCodexReplayCall);
+  if (!call || !currentOutputIds.has(call.callId) || replayedCallIds.has(call.callId)) return null;
+
+  const replayItems = items
+    .filter((item) => item.type === "reasoning" || item === call)
+    .filter((item) => !hasEquivalentCodexReplayItem(currentInput, item))
+    .map(toCodexReplayInputItem);
+  replayedCallIds.add(call.callId);
+  return replayItems.length > 0 ? { callId: call.callId, items: replayItems } : null;
+}
+
+function hasEquivalentCodexReplayItem(
+  input: readonly unknown[],
+  item: CodexOpaqueResponsesReplayItem
+): boolean {
+  return input.some((value) => {
+    const record = toResponsesInputItem(value);
+    if (!record || record.type !== item.type) return false;
+    switch (item.type) {
+      case "reasoning":
+        return record.encrypted_content === item.encryptedContent;
+      case "function_call":
+        return record.call_id === item.callId;
+      case "custom_tool_call":
+        return record.call_id === item.callId;
+    }
+  });
+}
+
+function isCodexReplayCall(
+  item: CodexOpaqueResponsesReplayItem
+): item is Extract<CodexOpaqueResponsesReplayItem, { readonly callId: string }> {
+  return item.type === "function_call" || item.type === "custom_tool_call";
+}
+
+function toCodexReplayInputItem(item: CodexOpaqueResponsesReplayItem): ResponsesInputItem {
+  switch (item.type) {
+    case "reasoning":
+      return { type: item.type, encrypted_content: item.encryptedContent };
+    case "function_call":
+      return { type: item.type, call_id: item.callId, name: item.name, arguments: item.arguments };
+    case "custom_tool_call":
+      return { type: item.type, call_id: item.callId, name: item.name, input: item.input };
+  }
+}
+
+function findCurrentCodexToolOutputIndex(input: readonly unknown[], callId: string): number {
+  return input.findIndex((item) => {
+    const record = toResponsesInputItem(item);
+    return record ? getCodexToolOutputCallId(record) === callId : false;
+  });
+}
+
+function getCodexToolOutputCallId(item: ResponsesInputItem): string | null {
+  if (item.type !== "function_call_output" && item.type !== "custom_tool_call_output") return null;
+  return typeof item.call_id === "string" && item.call_id.trim() ? item.call_id : null;
+}
+
+function toResponsesInputItem(value: unknown): ResponsesInputItem | null {
+  return isResponsesInputItem(value) ? value : null;
+}
+
+function isResponsesInputItem(value: unknown): value is ResponsesInputItem {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Translated clients can end up with an empty Responses input once orphaned tool
+ * outputs are removed; Codex rejects an empty input, so continue the turn instead.
+ */
+function ensureCodexContinuationInput(body: Record<string, unknown>): void {
+  if (!Array.isArray(body.input) || body.input.length > 0) return;
+  body.input = [
+    {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text: "continue" }],
+    },
+  ];
+}
+
 function stripOrphanedCodexFunctionCallOutputs(body: Record<string, unknown>): void {
   if (!Array.isArray(body.input)) return;
   const input = body.input;
@@ -346,6 +552,149 @@ function stripOrphanedCodexFunctionCallOutputs(body: Record<string, unknown>): v
       `[Codex] stripOrphanedCodexFunctionCallOutputs: removed ${removedCount} orphaned function_call_output item(s)`
     );
   }
+}
+
+function toCursorContentPart(value: unknown): CursorContentPart | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as CursorContentPart)
+    : null;
+}
+
+function toResponsesImageInput(part: CursorContentPart): ResponsesInputItem | null {
+  if (part.type === "image_url") {
+    const imageUrl =
+      typeof part.image_url === "string"
+        ? part.image_url
+        : toCursorContentPart(part.image_url)?.url;
+    if (typeof imageUrl !== "string" || !imageUrl) return null;
+    const image: ResponsesInputItem = { type: "input_image", image_url: imageUrl };
+    if (part.detail !== undefined) image.detail = part.detail;
+    return image;
+  }
+
+  if (part.type === "image") {
+    if (typeof part.image === "string" && part.image) {
+      return {
+        type: "input_image",
+        image_url: part.image,
+        ...(part.detail !== undefined ? { detail: part.detail } : {}),
+      };
+    }
+
+    const source = toCursorContentPart(part.source);
+    if (source?.type === "base64" && typeof source.data === "string" && source.data) {
+      const mediaType = typeof source.media_type === "string" ? source.media_type : "image/png";
+      return {
+        type: "input_image",
+        image_url: `data:${mediaType};base64,${source.data}`,
+        ...(part.detail !== undefined ? { detail: part.detail } : {}),
+      };
+    }
+    if (source?.type === "url" && typeof source.url === "string" && source.url) {
+      return {
+        type: "input_image",
+        image_url: source.url,
+        ...(part.detail !== undefined ? { detail: part.detail } : {}),
+      };
+    }
+  }
+
+  return null;
+}
+
+function toToolOutputContent(content: unknown): unknown {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return content == null ? "" : JSON.stringify(content);
+
+  const output: ResponsesInputItem[] = [];
+  for (const contentValue of content) {
+    const part = toCursorContentPart(contentValue);
+    if (!part) {
+      if (typeof contentValue === "string") output.push({ type: "input_text", text: contentValue });
+      continue;
+    }
+    if (part.type === "text") {
+      output.push({ type: "input_text", text: typeof part.text === "string" ? part.text : "" });
+      continue;
+    }
+    const image = toResponsesImageInput(part);
+    if (image) output.push(image);
+  }
+
+  return output.length > 0 ? output : "";
+}
+
+function convertCursorMessagesToResponsesInput(
+  messages: readonly ResponsesMessageInput[]
+): unknown[] {
+  const input: unknown[] = [];
+
+  for (const message of messages) {
+    const role = typeof message.role === "string" ? message.role : "user";
+    const content = typeof message.content === "string" ? [message.content] : message.content;
+    const messageContent: ResponsesInputItem[] = [];
+    const extractedItems: ResponsesInputItem[] = [];
+
+    if (Array.isArray(content)) {
+      for (const contentValue of content) {
+        if (typeof contentValue === "string") {
+          messageContent.push({
+            type: role === "assistant" ? "output_text" : "input_text",
+            text: contentValue,
+          });
+          continue;
+        }
+
+        const part = toCursorContentPart(contentValue);
+        if (!part) continue;
+        if (part.type === "text") {
+          messageContent.push({
+            type: role === "assistant" ? "output_text" : "input_text",
+            text: typeof part.text === "string" ? part.text : "",
+          });
+          continue;
+        }
+        if (part.type === "tool_use") {
+          const name = typeof part.name === "string" ? part.name.trim() : "";
+          if (!name) continue;
+          const callId =
+            typeof part.id === "string" && part.id.trim() ? part.id : generateToolCallId();
+          extractedItems.push({
+            type: "function_call",
+            call_id: callId,
+            name,
+            arguments:
+              typeof part.input === "string" ? part.input : JSON.stringify(part.input ?? {}),
+          });
+          continue;
+        }
+        if (part.type === "tool_result") {
+          const callId = typeof part.tool_use_id === "string" ? part.tool_use_id.trim() : "";
+          if (!callId) continue;
+          extractedItems.push({
+            type: "function_call_output",
+            call_id: callId,
+            output: toToolOutputContent(part.content),
+          });
+          continue;
+        }
+        const image = toResponsesImageInput(part);
+        if (image && role !== "assistant") messageContent.push(image);
+      }
+    }
+
+    if (messageContent.length > 0) {
+      input.push({
+        type: "message",
+        role,
+        ...(typeof message.phase === "string" ? { phase: message.phase } : {}),
+        content: messageContent,
+      });
+    }
+    input.push(...extractedItems);
+  }
+
+  return input;
 }
 
 export function isCompactResponsesEndpoint(endpointPath: unknown): boolean {
@@ -986,10 +1335,34 @@ export class CodexExecutor extends BaseExecutor {
     }
 
     if (!isCodexResponsesWebSocketRequired(nextInput.model, nextInput.credentials)) {
+      const recoveryContext = getCodexReplayRecoveryContext(nextInput.body) ?? {
+        replayEnabled: true,
+        provenance: null,
+      };
+      setCodexReplayRecoveryContext(nextInput.body, recoveryContext);
+      let firstResult = await super.execute(nextInput);
+      const firstResponse = (firstResult as { response?: Response }).response;
+      const completedRecoveryContext = getCodexReplayRecoveryContext(nextInput.body);
+      if (
+        completedRecoveryContext?.provenance &&
+        firstResponse?.status === 400 &&
+        (await isCodexStalePrivateReplayError(firstResponse))
+      ) {
+        codexOpaqueResponsesReplayStore.clearChainIfCurrent(completedRecoveryContext.provenance);
+        setCodexReplayRecoveryContext(nextInput.body, {
+          replayEnabled: false,
+          provenance: null,
+        });
+        await firstResponse.body?.cancel().catch(() => undefined);
+        firstResult = await super.execute(nextInput);
+      }
       const replay = await recoverCodexReasoningReplayRejection(
-        await super.execute(nextInput),
+        firstResult,
         nextInput.body,
-        (body) => super.execute({ ...nextInput, body }),
+        (body) => {
+          setCodexReplayRecoveryContext(body, { replayEnabled: false, provenance: null });
+          return super.execute({ ...nextInput, body });
+        },
         input.log
       );
       const httpResult = replay.result;
@@ -1479,6 +1852,7 @@ export class CodexExecutor extends BaseExecutor {
     const body = copyCodexRequestForMutation(bodyInput);
 
     const nativeCodexPassthrough = body?._nativeCodexPassthrough === true;
+    const replaySessionId = nativeCodexPassthrough ? null : extractSessionAffinityKey(body);
     const isCompactRequest = isCompactResponsesEndpoint(credentials?.requestEndpointPath);
     ensureCodexCompactionReplayTools(body, isCompactRequest);
     const requestDefaults = getCodexRequestDefaults(credentials?.providerSpecificData);
@@ -1511,30 +1885,7 @@ export class CodexExecutor extends BaseExecutor {
     // Issue #1832 & #1853: Map messages to input for clients like Cursor 5.5 that use responses/compact but send messages instead of input.
     // This MUST run before convertSystemToDeveloperRole.
     if (!body.input && Array.isArray(body.messages)) {
-      body.input = body.messages.map((msg: ResponsesMessageInput) => ({
-        type: "message",
-        role: typeof msg.role === "string" ? msg.role : "user",
-        ...(typeof msg.phase === "string" ? { phase: msg.phase } : {}),
-        content:
-          typeof msg.content === "string"
-            ? [{ type: "input_text", text: msg.content }]
-            : Array.isArray(msg.content)
-              ? msg.content.map((contentPart: unknown) => {
-                  if (
-                    contentPart &&
-                    typeof contentPart === "object" &&
-                    !Array.isArray(contentPart) &&
-                    (contentPart as Record<string, unknown>).type === "text"
-                  ) {
-                    return {
-                      type: "input_text",
-                      text: (contentPart as Record<string, unknown>).text,
-                    };
-                  }
-                  return contentPart;
-                })
-              : [],
-      }));
+      body.input = convertCursorMessagesToResponsesInput(body.messages);
     } else if (!body.input && typeof body.prompt === "string" && body.prompt.trim()) {
       // Issue #1872: Cursor occasionally passes the request as `prompt` instead of `messages`.
       body.input = [
@@ -1555,8 +1906,16 @@ export class CodexExecutor extends BaseExecutor {
     normalizeCodexResponsesInput(body);
 
     sanitizeCodexResponsesInput(body, nativeCodexPassthrough);
-    stripOrphanedCodexFunctionCallOutputs(body);
-    repairMissingCodexToolCallOutputs(body);
+
+    applyCodexReasoningSelection(
+      model,
+      body,
+      credentials.providerSpecificData?._omnirouteCodexThinking,
+      allowConnectionReasoningDefaults ? requestDefaults.reasoningEffort : undefined,
+      allowConnectionReasoningDefaults,
+      getForcedReasoningEffort(credentials)
+    );
+    const cleanModel = typeof body.model === "string" ? body.model : model;
 
     // ── Cache-aware system prompt handling (both paths) ──
     //
@@ -1627,19 +1986,32 @@ export class CodexExecutor extends BaseExecutor {
       defaultFunctionStrict: nativeCodexPassthrough ? undefined : false,
     });
 
+    // Codex opaque replay injection is a fork feature for translated clients only;
+    // caller-supplied input (ids, reasoning) is left to the shared input policy.
+    const replayRecoveryContext = getCodexReplayRecoveryContext(bodyInput);
+    if (
+      replayRecoveryContext?.replayEnabled !== false &&
+      !nativeCodexPassthrough &&
+      replaySessionId &&
+      !replaySessionId.startsWith("input:sha256:")
+    ) {
+      const provenance = injectCodexOpaqueResponsesReplay(body, cleanModel, replaySessionId);
+      if (provenance) {
+        setCodexReplayRecoveryContext(bodyInput, { replayEnabled: true, provenance });
+      }
+    }
+    // Cleanup/repair must follow replay planning: stripping outputs loses anchors,
+    // while synthesizing outputs beforehand makes detached turns look eligible.
+    stripOrphanedCodexFunctionCallOutputs(body);
+    repairMissingCodexToolCallOutputs(body);
+
     // Issue #806: Even for native passthrough, some clients (purist completions) might indiscriminately inject
     // a `messages` or `prompt` array which the strict Codex Responses schema rejects.
     delete body.messages;
     delete body.prompt;
 
-    applyCodexReasoningSelection(
-      model,
-      body,
-      credentials.providerSpecificData?._omnirouteCodexThinking,
-      allowConnectionReasoningDefaults ? requestDefaults.reasoningEffort : undefined,
-      allowConnectionReasoningDefaults,
-      getForcedReasoningEffort(credentials)
-    );
+    // applyCodexReasoningSelection runs earlier (before replay injection) so the
+    // replay store is keyed by the clean model id.
     // Native passthrough keeps the client's reasoning object as sent (a summary it did not
     // ask for is a rewrite); translated clients get summaries unless #18124 opted them out.
     if (!nativeCodexPassthrough) ensureCodexReasoningSummary(body, skipReasoningSummaryDefaults);
@@ -1672,6 +2044,10 @@ export class CodexExecutor extends BaseExecutor {
     if (resolvedPromptCacheKey) {
       body.prompt_cache_key = resolvedPromptCacheKey;
     }
+    // The translated empty-input placeholder goes in after the key is derived: its fixed text
+    // would give every stateless request one shared key and session_id (#21317). Replay has
+    // already seen the caller's real output anchors by this point.
+    if (!nativeCodexPassthrough) ensureCodexContinuationInput(body);
     if (!isCompactRequest) {
       applyCodexClientMetadata(
         body,

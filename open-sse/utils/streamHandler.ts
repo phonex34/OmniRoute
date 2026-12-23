@@ -472,6 +472,7 @@ export function createStreamController({
     releaseClientAbortListener: () => {
       cleanupClientAbortListener();
     },
+    provider,
     clientResponseFormat,
     clientDisconnectGracePeriodMs,
   };
@@ -689,6 +690,7 @@ function resolveSilentCloseOutcome(input: {
   bytesWereForwarded: boolean;
   clientTerminalSeen: boolean;
   clientResponseFormat?: string | null;
+  provider?: string | null;
   contentWatcher: StreamContentWatcher;
   permitsEmptyTurn?: () => boolean;
 }): SilentCloseOutcome | null {
@@ -730,8 +732,13 @@ function resolveSilentCloseOutcome(input: {
   if (watcher.sawError()) return null;
   if (watcher.sawSseFrame() && !watcher.sawContent() && !watcher.sawLegitEmptyTerminal()) {
     // A translated/client stop is insufficient: the executed native protocol
-    // must also have supplied an ordinary terminal on a trusted origin.
-    if (!(input.clientTerminalSeen && input.permitsEmptyTurn?.())) {
+    // must also have supplied an ordinary terminal on a trusted origin, and
+    // the client lifecycle must be a clean normal stop (not a spoofed marker).
+    const cleanClientStop =
+      watcher.sawNormalStopTerminal() &&
+      (input.clientResponseFormat !== FORMATS.CLAUDE ||
+        (watcher.sawClaudeMessageStop() && !watcher.sawClaudeContentBlock()));
+    if (!(input.clientTerminalSeen && cleanClientStop && input.permitsEmptyTurn?.())) {
       return { kind: "error", reason: "Provider returned empty content" };
     }
   }
@@ -912,6 +919,7 @@ export function createDisconnectAwareStream(
               bytesWereForwarded,
               clientTerminalSeen,
               clientResponseFormat: streamController.clientResponseFormat,
+              provider: streamController.provider,
               contentWatcher,
               permitsEmptyTurn: options.permitsEmptyTurn,
             });

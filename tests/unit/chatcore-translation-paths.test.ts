@@ -15,6 +15,10 @@ fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
 fs.mkdirSync(TEST_PLUGINS_DIR, { recursive: true });
 process.env.DATA_DIR = TEST_DATA_DIR;
 process.env.OMNIROUTE_PLUGINS_DIR = TEST_PLUGINS_DIR;
+// Keep runtime imports after the temporary paths: this helper's transitive imports
+// resolve dataPaths, which otherwise pins SQLite to the preloaded suite directory.
+const { buildClaudePassthroughBody } =
+  await import("../../open-sse/handlers/chatCore/claudePassthroughBody.ts");
 const core = await import("../../src/lib/db/core.ts");
 const providersDb = await import("../../src/lib/db/providers.ts");
 const settingsDb = await import("../../src/lib/db/settings.ts");
@@ -1323,6 +1327,41 @@ test("chatCore builds Claude Code-compatible upstream requests for CC providers"
   assert.equal(typeof call.body.metadata.user_id, "string");
   assert.equal(call.body.messages[0].role, "user");
   assert.equal(call.body.messages[0].content[0].text, "Ping");
+});
+
+test("Claude passthrough summary opt-in preserves explicit display and provider boundaries", () => {
+  const cases = [
+    { type: "enabled", summarizeThinking: true, expected: "summarized" },
+    { type: "adaptive", summarizeThinking: true, expected: "summarized" },
+    { type: "auto", summarizeThinking: true, expected: "summarized" },
+    { type: "disabled", summarizeThinking: true, expected: undefined },
+    { type: "enabled", summarizeThinking: false, expected: undefined },
+    { type: "enabled", summarizeThinking: true, display: "omitted", expected: "omitted" },
+    { type: "enabled", summarizeThinking: true, display: "", expected: "summarized" },
+    { type: "enabled", summarizeThinking: true, provider: "minimax", expected: undefined },
+  ];
+  for (const fixture of cases) {
+    const thinking = {
+      type: fixture.type,
+      budget_tokens: 1024,
+      ...(fixture.display !== undefined ? { display: fixture.display } : {}),
+    };
+    const result = buildClaudePassthroughBody({
+      body: { messages: [{ role: "user", content: "Ping" }], thinking },
+      provider: fixture.provider ?? "claude",
+      clientHeaders: undefined,
+      isClaudeCodeSemanticPassthrough: false,
+      effectiveModel: "claude-sonnet-4-6",
+      targetFormat: "claude",
+      preserveCacheControl: false,
+      summarizeThinking: fixture.summarizeThinking,
+      normalizeClaudeUpstreamMessages: () => {},
+      applyReasoningRuleDirective: (body) => body,
+    });
+    assert.equal(result.thinking.display, fixture.expected, JSON.stringify(fixture));
+    assert.equal(result.thinking.budget_tokens, 1024);
+    assert.equal(thinking.display, fixture.display, "does not mutate client thinking config");
+  }
 });
 
 // Fix #2468: normalizeClaudeUpstreamMessages() now runs on the pure Claude passthrough
@@ -2967,6 +3006,124 @@ test("chatCore rejects malformed non-streaming JSON payloads", async () => {
   assert.equal(result.status, 502);
   assert.equal(result.error, "Invalid JSON response from provider");
 });
+test("chatCore preserves a native Claude HTTP-200 empty refusal without fallback or lockout", async () => {
+  const model = "claude-sonnet-5-5";
+  const connection = await providersDb.createProviderConnection({
+    provider: "claude",
+    authType: "apikey",
+    name: "claude-native-refusal",
+    apiKey: "claude-key",
+    isActive: true,
+    providerSpecificData: {},
+  });
+  // Captured native response: the refusal is expressed by stop metadata, not text.
+  const upstreamBody = {
+    model,
+    id: "msg_native_refusal",
+    type: "message",
+    role: "assistant",
+    content: [],
+    container: null,
+    stop_reason: "refusal",
+    stop_sequence: null,
+    stop_details: {
+      type: "refusal",
+      category: "reasoning_extraction",
+      explanation:
+        "This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms.",
+    },
+    usage: {
+      input_tokens: 121,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 55744,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+      output_tokens: 0,
+      service_tier: "standard",
+      inference_geo: "not_available",
+    },
+    diagnostics: null,
+    context_management: { applied_edits: [] },
+  };
+  let successes = 0;
+  try {
+    const { result, calls } = await invokeChatCore({
+      provider: "claude",
+      model,
+      endpoint: "/v1/messages",
+      connectionId: connection.id,
+      credentials: { apiKey: "claude-key", providerSpecificData: {} },
+      responseFormat: "claude",
+      body: {
+        model,
+        max_tokens: 1024,
+        stream: false,
+        messages: [{ role: "user", content: "native refusal replay" }],
+      },
+      onRequestSuccess() {
+        successes += 1;
+      },
+      responseFactory() {
+        return new Response(JSON.stringify(upstreamBody), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(result.response.status, 200);
+    const { usage, ...nativeBody } = await result.response.json();
+    const { usage: upstreamUsage, ...expectedNativeBody } = upstreamBody;
+    assert.deepEqual(nativeBody, expectedNativeBody);
+    // Usage normalization is an existing independent behavior; the refusal
+    // must retain its zero output rather than become a synthetic error.
+    assert.equal(usage.output_tokens, upstreamUsage.output_tokens);
+    assert.equal(calls.length, 1, "a refusal must not trigger an upstream retry or fallback");
+    assert.equal(calls[0].body.model, model);
+    assert.equal(successes, 1);
+    assert.equal(isModelLocked("claude", connection.id, model), false);
+  } finally {
+    clearModelLock("claude", connection.id, model);
+  }
+});
+
+test("chatCore still rejects genuinely empty native Claude completions", async () => {
+  for (const stop_reason of ["end_turn", "unknown", null]) {
+    const { result, calls } = await invokeChatCore({
+      provider: "claude",
+      // No model-family fallback exists for this id, so exactly one upstream
+      // attempt precedes the 502 (opus-5-5 now falls back to opus-5).
+      model: "claude-haiku-4-5-20251001",
+      endpoint: "/v1/messages",
+      responseFormat: "claude",
+      body: {
+        model: "claude-haiku-4-5-20251001",
+        max_tokens: 1024,
+        stream: false,
+        messages: [{ role: "user", content: "empty native completion control" }],
+      },
+      responseFactory() {
+        return new Response(
+          JSON.stringify({
+            type: "message",
+            role: "assistant",
+            content: [],
+            stop_reason,
+            usage: { input_tokens: 121, output_tokens: 0 },
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+      },
+    });
+    assert.equal(result.success, false);
+    assert.equal(result.status, 502);
+    assert.equal(calls.length, 1);
+  }
+});
+
 test("chatCore does not substitute an OpenAI model after empty content", async () => {
   const { calls, result } = await invokeChatCore({
     provider: "openai",
@@ -3507,6 +3664,12 @@ test("chatCore locks per-model quota failures without dropping quota helper refe
 });
 
 // ── Streaming semantic cache tests ──────────────────────────────────────────
+// #22632: the exact-cache signature is scoped by the answering provider.
+const openaiCacheSignature = (messages: unknown) =>
+  generateSignature("gpt-4o-mini", messages, 0, 1, undefined, undefined, {
+    provider: "openai",
+    cacheByProvider: true,
+  });
 test("chatCore caches streaming response and serves cache HIT on repeat", async () => {
   let upstreamHits = 0;
   const sharedBody = {
@@ -3533,7 +3696,12 @@ test("chatCore caches streaming response and serves cache HIT on repeat", async 
   await first.result.response.text();
   await flushAsyncSideEffects();
 
-  // Second request with same body should get cache HIT (JSON, not SSE)
+  assert.ok(
+    getCachedResponse(openaiCacheSignature(sharedBody.messages)),
+    "completed streaming response should populate the exact cache"
+  );
+
+  // Second request with same body should get a cache HIT replayed as SSE.
   const second = await invokeChatCore({
     provider: "openai",
     model: "gpt-4o-mini",
@@ -3627,7 +3795,7 @@ test("chatCore skips streaming cache when X-OmniRoute-No-Cache header is set", a
   await flushAsyncSideEffects();
 
   // Verify nothing was cached
-  const sig = generateSignature("gpt-4o-mini", sharedBody.messages, 0, 1);
+  const sig = openaiCacheSignature(sharedBody.messages);
   const cached = getCachedResponse(sig);
   assert.equal(cached, null, "response should not be cached when no-cache header is set");
 
@@ -3666,7 +3834,12 @@ test("chatCore returns cache HIT as SSE when the client requests streaming", asy
     },
   });
 
-  // Second: streaming request should still get cache HIT as JSON
+  assert.ok(
+    getCachedResponse(openaiCacheSignature(sharedBody.messages)),
+    "non-streaming response should populate the exact cache before SSE replay"
+  );
+
+  // Second: a streaming request should replay the cached JSON completion as SSE.
   const second = await invokeChatCore({
     provider: "openai",
     model: "gpt-4o-mini",

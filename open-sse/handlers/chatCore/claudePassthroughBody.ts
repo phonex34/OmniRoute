@@ -1,14 +1,14 @@
 /**
  * chatCore pure Claude → Claude passthrough request body (chatCore god-file decomposition, slice 2).
  *
- * Extracted byte-identically from handleChatCore's translation step (the `isClaudePassthrough`
+ * Extracted from handleChatCore's translation step (the `isClaudePassthrough`
  * branch). Forwards the client's Messages API body as-is without an OpenAI round-trip — the
  * Claude→OpenAI→Claude double translation was lossy and corrupted payloads at high context
  * (150+ msgs, 100+ tools; #1359). Claude Code sends well-formed Messages API payloads, so they are
  * trusted regardless of combo strategy or cache_control settings; only the Anthropic-specific
- * hygiene below is applied. Returns the body to dispatch. The reasoning-rule directive helper
- * (src/lib/reasoningRouting) is injected by the handler so this engine leaf takes no new
- * open-sse → src import edge.
+ * hygiene and connection-level summarized thinking display below are applied. Returns the body
+ * to dispatch. The reasoning-rule directive helper (src/lib/reasoningRouting) is injected by
+ * the handler so this engine leaf takes no new open-sse → src import edge.
  */
 
 import { getRegistryModelThinkingEfforts } from "../../config/providerRegistry.ts";
@@ -17,6 +17,7 @@ import { shouldUseMidConversationSystem } from "../../executors/claudeIdentity.t
 import { detachClaudeCodeRewriteTargets } from "../../executors/claudeOauthBodyIsolation.ts";
 import { rejectsThinkingDisabled } from "../../services/claudeAdaptiveThinking.ts";
 import { ensureCacheControlOnLastUserMessage } from "../../services/claudeCodeConstraints.ts";
+import { applyClaudeCodeCompatibleThinkingDisplay } from "../../services/claudeCodeCompatibleThinkingDisplay.ts";
 import { hoistDeferredToolsForTarget } from "../../translator/helpers/claudeDeferredTools.ts";
 import {
   disableManualThinkingWithoutFinalBlock,
@@ -40,7 +41,10 @@ import {
 } from "./claudeSystemRole.ts";
 import type { ClaudeMessage } from "./claudeMessageTypes.ts";
 import { stripOutputConfigFormatForCompat } from "./outputConfigFormatStrip.ts";
-import { stripClaudeRejectedTopLevelFields } from "./passthroughHelpers.ts";
+import {
+  sanitizeClaudePassthroughThinkingBlocks,
+  stripClaudeRejectedTopLevelFields,
+} from "./passthroughHelpers.ts";
 
 const BILLING_LINE = /^x-anthropic-billing-header:[^\n]*(?:\r?\n)?/i;
 
@@ -132,6 +136,7 @@ type ClaudePassthroughBodyInput = {
   targetFormat: string;
   preserveCacheControl: boolean;
   connectionCacheOverride?: ConnectionCacheOverride | null;
+  summarizeThinking?: boolean;
   normalizeClaudeUpstreamMessages: (
     payload: Record<string, unknown>,
     options?: { preserveToolResultBlocks?: boolean }
@@ -187,6 +192,7 @@ export function buildClaudePassthroughBody({
   targetFormat,
   preserveCacheControl,
   connectionCacheOverride,
+  summarizeThinking = false,
   normalizeClaudeUpstreamMessages,
   applyReasoningRuleDirective,
   log,
@@ -224,7 +230,27 @@ export function buildClaudePassthroughBody({
     disableManualThinkingWithoutFinalBlock(translatedBody as ClaudeRequestBody);
     sendEffortOptOutAsDisabledThinking(translatedBody, provider, effectiveModel);
 
+    // Preserve model-safe thinking verbatim; drop signatures from another model or
+    // provider rather than rewriting blocks Anthropic rejects when modified.
+    translatedBody.messages = sanitizeClaudePassthroughThinkingBlocks(
+      translatedBody.messages,
+      effectiveModel
+    ) as typeof translatedBody.messages;
+
     stripClaudeRejectedTopLevelFields(translatedBody, clientHeaders);
+
+    // The connection opt-in supplies a display only for active thinking; preserve
+    // explicit client display choices and leave third-party passthrough untouched.
+    const thinkingConfig = translatedBody.thinking;
+    if (summarizeThinking && thinkingConfig && typeof thinkingConfig === "object") {
+      const thinking = thinkingConfig as Record<string, unknown>;
+      const thinkingType = String(thinking.type ?? "").trim().toLowerCase();
+      if (thinkingType === "enabled" || thinkingType === "adaptive" || thinkingType === "auto") {
+        translatedBody.thinking = applyClaudeCodeCompatibleThinkingDisplay(thinking, {
+          summarizeThinking,
+        });
+      }
+    }
   }
   if (provider === "claude" || provider === "anthropic") {
     // Claude Code names the advisor tool's model with the OmniRoute alias (claude-opus-5.5).
