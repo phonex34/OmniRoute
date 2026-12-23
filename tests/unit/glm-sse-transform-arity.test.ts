@@ -58,6 +58,7 @@ test("createSSETransformStreamWithLogger declares the buffer slot then the optio
     "streamBufferBytes",
     "pendingRequestId",
     "sessionKey",
+    "trustedEmptyTurn?",
   ]);
   // #12925: the slot GLM had been filling since #12179 is now declared, so the
   // value reaches TransformStream instead of being dropped as an extra arg.
@@ -67,13 +68,13 @@ test("createSSETransformStreamWithLogger declares the buffer slot then the optio
   );
   // #18217: an optional pending cleanup identity follows the buffer slot; `false`
   // lets a nested adapter (GLM) opt out of cleanup owned by the outer request.
-  assert.equal(declarations.length, 20);
+  assert.equal(declarations.length, 21);
   assert.match(
     declarations[18],
     /^pendingRequestId\s*:\s*StreamPendingRequestIdentity\s*\|\s*null\s*=\s*null$/
   );
-  // CLAUDE_THINKING_SESSION_CAPS: the owner session of the Claude thinking store comes last.
   assert.match(declarations[19], /^sessionKey\s*:\s*string\s*\|\s*null\s*=\s*null$/);
+  assert.match(declarations[20], /^trustedEmptyTurn\?\s*:\s*\(\)\s*=>\s*boolean$/);
   assert.match(src, /type StreamPendingRequestIdentity = PendingRequestIdentity \| false;/);
 });
 
@@ -94,11 +95,11 @@ test("GLM translateSseResponse fills the buffer-size slot with the named constan
   const params = splitTopLevel(header).map((param) => param.split(/[:=]/)[0].trim());
   const args = splitTopLevel(call);
 
-  assert.equal(params.length, 20);
+  assert.equal(params.length, 21);
   assert.equal(
     args.length,
-    params.length,
-    `GLM must match the helper arity and opt out of pending ownership:\n${call}`
+    params.length - 1,
+    `GLM must fill through sessionKey and omit the trusted empty-turn probe:\n${call}`
   );
   assert.equal(params[17], "streamBufferBytes");
   assert.equal(params[18], "pendingRequestId");
