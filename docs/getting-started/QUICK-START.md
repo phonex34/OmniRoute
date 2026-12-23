@@ -59,7 +59,7 @@ The Windows installer is not code-signed, so Windows or your antivirus may warn 
 ```bash
 git clone https://github.com/cheaper-inference/OmniRoute.git
 cd OmniRoute
-npm install
+ONNXRUNTIME_NODE_INSTALL=skip npm install
 npm run dev
 ```
 
