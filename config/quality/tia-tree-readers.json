@@ -19,6 +19,7 @@
         "scripts/build/postinstallSupport.mjs",
         "scripts/build/publicOpenApi.mjs",
         "scripts/build/runtime-env.mjs",
+        "scripts/build/skipDocsPages.mjs",
         "scripts/build/sqliteRebuildPlan.mjs",
         "scripts/build/sync-env.mjs",
         "scripts/build/uninstall.mjs",
