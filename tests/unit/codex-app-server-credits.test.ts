@@ -517,6 +517,8 @@ test("a fresh observation for a different account clears only its connection's p
 
   readFails = false;
   current = snapshot("new-account", 3);
+  // A same-millisecond read is ordered before the reset marker (see observedMoreRecently).
+  await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal((await fetchUsage(connection.id)).bankedResetCredits, 3);
   const fresh = await cachedQuota(connection.id);
   assert.equal(fresh.bankedResetCredits, 3);
@@ -829,4 +831,45 @@ test("an in-flight read and a delayed batch cannot publish data for a replaced d
   );
   assert.equal(published[connection.id], undefined);
   assert.equal(getProviderLimitsCache(connection.id), null);
+});
+
+test("a failed read served from a newer quota snapshot never overwrites the stored account identity", async () => {
+  const { fetchAndPersistProviderLimits } = await import("../../src/lib/usage/providerLimits.ts");
+  const { saveQuotaSnapshot } = await import("../../src/lib/db/quotaSnapshots.ts");
+  const connection = await newConnection();
+  const appServerBinding = codexAppServerQuotaBinding(
+    await getProviderConnectionById(connection.id)
+  );
+  assert.ok(appServerBinding);
+  let reads = 0;
+  mockDaemon(() => (reads++ === 0 ? snapshot() : undefined));
+  await fetchAndPersistProviderLimits(connection.id, "manual");
+  const storedIdentity = () => {
+    const row = getDbInstance()
+      .prepare("SELECT value FROM key_value WHERE namespace = 'providerLimitsCache' AND key = ?")
+      .get(connection.id) as { value: string } | undefined;
+    return row ? JSON.parse(row.value).appServerIdentity : undefined;
+  };
+  const seeded = storedIdentity();
+  assert.equal(seeded?.daemonBinding, appServerBinding);
+  assert.ok(seeded?.accountKey);
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  saveQuotaSnapshot({
+    provider: connection.provider,
+    connection_id: connection.id,
+    window_key: "session",
+    remaining_percentage: 20,
+    is_exhausted: 0,
+    next_reset_at: null,
+    window_duration_ms: 18_000_000,
+    raw_data: null,
+  });
+
+  const result = await fetchAndPersistProviderLimits(connection.id, "manual");
+  assert.equal(reads, 2);
+  assert.equal(result.usage._stale, true);
+  assert.equal(result.cache.source, "scheduled", "the snapshot, not the old entry, was served");
+  assert.deepEqual(storedIdentity(), seeded);
+  assert.equal(getProviderLimitsCache(connection.id)?.source, "manual");
 });

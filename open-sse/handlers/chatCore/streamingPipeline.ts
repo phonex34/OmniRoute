@@ -32,6 +32,11 @@ import {
 import { isFeatureFlagEnabled as defaultFeatureFlag } from "@/shared/utils/featureFlags";
 import { OMNIROUTE_RESPONSE_HEADERS } from "@/shared/constants/headers";
 import { SSE_HEARTBEAT_INTERVAL_MS } from "../../config/constants.ts";
+import {
+  wrapWithCodexOpaqueResponsesReplayCapture,
+  type CodexOpaqueResponsesReplayContext,
+} from "./codexOpaqueResponsesReplayCapture.ts";
+
 /**
  * Pipeline assembly instrumentation — performance.mark() along the SSE hot path.
  * Marks are visible to Node.js perf_hooks consumers and DevTools' Performance
@@ -132,6 +137,7 @@ export function assembleStreamingPipeline(
     activeTimeoutMs?: number;
     /** Raw-upstream silence budget for this stream; omitted falls back to STREAM_IDLE_TIMEOUT_MS. */
     stallTimeoutMs?: number;
+    codexOpaqueResponsesReplay?: CodexOpaqueResponsesReplayContext;
   },
   deps: StreamingPipelineDeps = DEFAULT_DEPS
 ) {
@@ -143,9 +149,18 @@ export function assembleStreamingPipeline(
   const progressEnabled = deps.wantsProgress(args.clientRawRequestHeaders);
   let finalStream;
 
+  const transformStream = args.codexOpaqueResponsesReplay
+    ? wrapWithCodexOpaqueResponsesReplayCapture(
+        args.codexOpaqueResponsesReplay,
+        args.transformStream
+      )
+    : args.transformStream;
   let piiStream = deps.pipeWithDisconnect(
     args.providerResponse,
-    args.transformStream,
+    // Codex replay capture wraps the transform when present (falls back to
+    // args.transformStream otherwise), and the stall watchdog is orthogonal —
+    // it observes the piped output regardless of which transform is in play.
+    transformStream,
     args.streamController,
     {
       contentStallTimeoutMs: args.contentStallTimeoutMs,
