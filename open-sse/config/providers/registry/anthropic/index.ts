@@ -7,6 +7,7 @@ export const anthropicProvider: RegistryEntry = {
   format: "claude",
   executor: "default",
   baseUrl: "https://api.anthropic.com/v1/messages",
+  testKeyModelsUrl: "https://api.anthropic.com/v1/models",
   urlSuffix: "?beta=true",
   authType: "apikey",
   authHeader: "x-api-key",
