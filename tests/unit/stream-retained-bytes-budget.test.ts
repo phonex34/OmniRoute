@@ -508,10 +508,10 @@ test("openai-to-responses: reasoning held after a text call counts toward the bu
         tools: [{ type: "function", function: { name: "run", parameters: { type: "object" } } }],
       }
     );
-  // 30 fragments fit once in the 4096 budget, and would not fit twice.
-  const fits = await held(30);
+  // The held text was already charged before release and must not be charged twice.
+  const fits = await held(39);
   assertNoBudgetError(fits);
   assert.match(fits.output, /"type":"response\.completed"/);
-  assert.ok(fits.output.includes(fragment(29)), "the held reasoning is delivered");
+  assert.ok(fits.output.includes(fragment(38)), "the held reasoning is delivered");
   assertOneBudgetErrorFrame(await held(FRAGMENTS));
 });
