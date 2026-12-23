@@ -10,6 +10,7 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 const ORIGINAL_API_KEY_SECRET = process.env.API_KEY_SECRET;
 process.env.API_KEY_SECRET = "test-usage-analytics-secret";
 
+// DB and route modules must see the isolated DATA_DIR before initializing their singletons.
 const core = await import("../../src/lib/db/core.ts");
 const { updatePricing } = await import("@/lib/db/settings");
 const localDb = { updatePricing };
@@ -1411,4 +1412,90 @@ test("dailyCostByApiKey uses the viewer's day, as dailyTrend does", async (t) =>
     );
     assert.deepEqual(body.dailyCostByApiKey, [{ date, [`id:${key.id}`]: 0.0025 }]);
   }
+});
+
+test("unknown custom OpenAI models use the same estimated price in analytics and budgets", async () => {
+  const provider = "openai-compatible-550e8400-e29b-41d4-a716-446655440011";
+  await providersDb.createProviderNode({
+    id: provider,
+    type: "openai-compatible",
+    name: "Private Gateway",
+    baseUrl: "https://proxy.example.com/v1",
+  });
+  const apiKey = await apiKeysDb.createApiKey("Private Key", "private-machine");
+  core
+    .getDbInstance()
+    .prepare(
+      `INSERT INTO usage_history
+       (provider, model, connection_id, api_key_id, api_key_name,
+        tokens_input, tokens_output, service_tier, success, latency_ms, timestamp)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      provider,
+      "unpublished-private-model",
+      "private-connection",
+      apiKey.id,
+      apiKey.name,
+      1_000_000,
+      1_000_000,
+      "standard",
+      1,
+      200,
+      new Date().toISOString()
+    );
+  const response = await analyticsRoute.GET(
+    makeRequest("http://localhost/api/usage/analytics?presets=1d")
+  );
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assertClose(body.summary.totalCost, 12);
+  for (const section of [
+    body.dailyTrend,
+    body.byModel,
+    body.byProvider,
+    body.byAccount,
+    body.byApiKey,
+    body.byServiceTier,
+  ]) {
+    assertClose(section[0].cost, 12);
+  }
+  assertClose(body.presetSummaries["1d"].totalCost, 12);
+
+  const totalsResponse = await analyticsRoute.GET(
+    makeRequest("http://localhost/api/usage/analytics?view=apiKeys")
+  );
+  const totals = await totalsResponse.json();
+  assert.equal(totalsResponse.status, 200);
+  const privateKey = totals.byApiKey.find(
+    (row: { apiKeyId: string }) => row.apiKeyId === apiKey.id
+  );
+  assert.ok(privateKey);
+  assert.equal(privateKey.requests, 1);
+  assertClose(privateKey.cost, 12);
+});
+
+test("combo analytics prices unpublished compatible models from call logs", async () => {
+  const provider = "openai-compatible-550e8400-e29b-41d4-a716-446655440012";
+  await providersDb.createProviderNode({
+    id: provider,
+    type: "openai-compatible",
+    name: "Combo Gateway",
+    baseUrl: "https://proxy.example.com/v1",
+  });
+  core
+    .getDbInstance()
+    .prepare(
+      `INSERT INTO call_logs (combo_name, provider, model, tokens_in, tokens_out, status, timestamp)
+     VALUES ('private-combo', ?, 'private-combo-model', 1000000, 1000000, 200, ?)`
+    )
+    .run(provider, new Date().toISOString());
+
+  const response = await analyticsRoute.GET(
+    makeRequest("http://localhost/api/usage/analytics?view=combos")
+  );
+  assert.equal(response.status, 200);
+  const { byCombo } = await response.json();
+  assert.equal(byCombo[0].combo, "private-combo");
+  assertClose(byCombo[0].cost, 12);
 });
