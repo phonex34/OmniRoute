@@ -62,7 +62,13 @@ function applyCopilotSummarizedThinkingDisplay(
   thinking: Record<string, unknown> | undefined,
   body: Record<string, unknown> | null | undefined
 ): Record<string, unknown> | undefined {
-  if (!thinking || !wantsCopilotSummarizedThinking(body) || thinking.type === "disabled") {
+  // `between_tools` (Claude Sonnet 5.5) rejects any extra field, `display` included.
+  if (
+    !thinking ||
+    !wantsCopilotSummarizedThinking(body) ||
+    thinking.type === "disabled" ||
+    thinking.type === "between_tools"
+  ) {
     return thinking;
   }
   return {
@@ -564,12 +570,14 @@ export function openaiToClaudeRequest(
             : rawSchema;
         // Flatten a root-level anyOf/oneOf/allOf: Anthropic refuses it outright with
         // "input_schema does not support oneOf, allOf, or anyOf at the top level" (#13552).
-        const normalizedSchema = normalizeClaudeToolInputSchema(withProperties);
+        // Only the root is flattened (nested combinators stay valid). Covers the
+        // API-key claude path, which skips the OAuth-only sanitizeClaudeToolSchemas.
+        const safeSchema = normalizeClaudeToolInputSchema(withProperties);
 
         return {
           name: toolName,
           description: toolData.description || "",
-          input_schema: normalizedSchema,
+          input_schema: safeSchema,
           // Anthropic tools accept `strict` (structured tool inputs); dropping it silently
           // relaxed schema enforcement the client asked for (9router#4172).
           ...(toolData.strict === true ? { strict: true } : {}),
@@ -713,7 +721,13 @@ export function openaiToClaudeRequest(
     // No role="system" messages, but body.system exists — pass through as-is
     result.system = Array.isArray(body.system)
       ? body.system
-      : [{ type: "text", text: String(body.system) }];
+      : [
+          {
+            type: "text",
+            text: String(body.system),
+            cache_control: { type: "ephemeral", ttl: "1h" },
+          },
+        ];
   }
 
   // Attach toolNameMap to result for response translation
