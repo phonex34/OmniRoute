@@ -3,6 +3,9 @@ import test from "node:test";
 import { createChatPipelineHarness } from "../integration/_chatPipelineHarness.ts";
 
 process.env.APP_LOG_TO_FILE = "false";
+// The post-response sync is opt-in (it can 429-loop the OAuth usage endpoint); this file tests
+// how it is ordered once enabled.
+process.env.CLAUDE_EXTRA_USAGE_LIVE_SYNC_ENABLED = "true";
 
 const flag = "CLAUDE_NONSTREAM_EXTRA_USAGE_BACKGROUND_SYNC_ENABLED";
 const h = await createChatPipelineHarness("nonstream-extra-usage-sync");
