@@ -290,7 +290,8 @@ export function splitUsageRowCost(
         model,
         serviceTier,
         flatRateAsZero,
-        // Analytics rows sum many requests: no per-request long-context tier (#19429).
+        // Same-size groups use the per-request size; rollups retain base rates.
+        pricingInputTokens: toNumber(row.pricingInputTokens),
         aggregatedTokens: true,
       })
     : 0;
