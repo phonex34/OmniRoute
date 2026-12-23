@@ -37,6 +37,7 @@ import {
   X_SEARCH_TOOL_TYPES,
   TOOL_SEARCH_TOOL_TYPES,
   IMAGE_GENERATION_TOOL_TYPES,
+  toArray,
   toRecord,
   toString,
   normalizeVerbosity,
@@ -309,6 +310,9 @@ export function openaiResponsesToOpenAIRequest(
   const credentialRecord = toRecord(credentials);
   const storeEnabled = isOpenAIResponsesStoreEnabled(credentialRecord.providerSpecificData);
   const preserveReasoningContent = credentialRecord._preserveReasoningContent === true;
+  // Native Claude thinking replay (signature / redacted payload) only makes sense for a
+  // Claude target; Chat targets drop opaque reasoning, as before.
+  const replaysThinkingBlocks = credentialRecord._targetFormat === FORMATS.CLAUDE;
   const rawInputItems = normalizeResponsesInputForChat(root.input);
 
   // Tools may be declared at the Responses top level or in one or more
@@ -821,8 +825,40 @@ export function openaiResponsesToOpenAIRequest(
           } else {
             pendingReasoningContent = appendReasoningContent(pendingReasoningContent, reasoning);
           }
+          continue;
         }
       }
+
+      // Claude → Responses stores its native thinking signature or opaque redacted
+      // payload in encrypted_content. Replay it only when that field is present;
+      // generic Responses reasoning remains display-only metadata.
+      const encryptedContent = toString(item.encrypted_content);
+      // Thinking blocks are Claude content parts: a Chat target has no form for them.
+      if (!encryptedContent || !replaysThinkingBlocks) {
+        continue;
+      }
+
+      const summaryText = toArray(item.summary)
+        .map((summaryValue) => toRecord(summaryValue))
+        .filter((summary) => toString(summary.type) === "summary_text")
+        .map((summary) => toString(summary.text))
+        .filter(Boolean)
+        .join("\n");
+
+      if (!currentAssistantMsg) {
+        currentAssistantMsg = {
+          role: "assistant",
+          content: [],
+        };
+      }
+
+      const content = Array.isArray(currentAssistantMsg.content) ? currentAssistantMsg.content : [];
+      content.push(
+        summaryText
+          ? { type: "thinking", thinking: summaryText, signature: encryptedContent }
+          : { type: "redacted_thinking", data: encryptedContent }
+      );
+      currentAssistantMsg.content = content;
       continue;
     }
 

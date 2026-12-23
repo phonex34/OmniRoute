@@ -448,15 +448,17 @@ function trackUsageFromChunk(chunk, state) {
   }
 }
 
-// Client-facing Claude usage: the accounting-only reasoning_tokens and the full
-// prompt_tokens total are not part of the Anthropic usage shape (Claude clients
-// add cache_read_input_tokens to input_tokens themselves).
-function toClaudeClientUsage(usage) {
+// Claude clients add cache reads themselves. Strip accounting totals, but keep
+// reasoning details for empty-turn checks when no content block opened.
+function toClaudeClientUsage(usage, state) {
   if (!usage) return { input_tokens: 0, output_tokens: 0 };
   const clientUsage = { ...usage };
   delete clientUsage.reasoning_tokens;
   delete clientUsage.prompt_tokens;
   delete clientUsage.total_tokens;
+  if (!state.nextBlockIndex && usage.reasoning_tokens > 0) {
+    clientUsage.output_tokens_details = { reasoning_tokens: usage.reasoning_tokens };
+  }
   return clientUsage;
 }
 
@@ -608,25 +610,6 @@ export function openaiToClaudeResponse(chunk, state) {
     }
   }
 
-  // Refusal text is literal output, never input for XML/DSML tool-call shims.
-  if (typeof delta?.refusal === "string" && delta.refusal) {
-    if (!state.textBlockStarted) {
-      state.textBlockIndex = state.nextBlockIndex++;
-      state.textBlockStarted = true;
-      state.textBlockClosed = false;
-      results.push({
-        type: "content_block_start",
-        index: state.textBlockIndex,
-        content_block: { type: "text", text: "" },
-      });
-    }
-    results.push({
-      type: "content_block_delta",
-      index: state.textBlockIndex,
-      delta: { type: "text_delta", text: delta.refusal },
-    });
-  }
-
   // Handle regular content — strip the internal reasoning placeholder if
   // the model echoed it through ordinary content (#8081). Only the content
   // block emission is skipped when nothing meaningful remains; the chunk
@@ -770,6 +753,38 @@ export function openaiToClaudeResponse(chunk, state) {
     }
   }
 
+  // Refusal is user-visible output, not reasoning or content to sanitize.
+  let refusalText = typeof delta?.refusal === "string" ? delta.refusal : "";
+  if (refusalText && !state.hasRefusal) {
+    refusalText = (state.pendingRefusalWhitespace ?? "") + refusalText;
+    if (refusalText.trim().length === 0) {
+      state.pendingRefusalWhitespace = refusalText;
+      refusalText = "";
+    } else {
+      state.pendingRefusalWhitespace = undefined;
+    }
+  }
+  if (refusalText) {
+    state.hasRefusal = true;
+    stopThinkingBlock(state, results);
+    flushMarkdownBuffer(state, results);
+    if (!state.textBlockStarted) {
+      state.textBlockIndex = state.nextBlockIndex++;
+      state.textBlockStarted = true;
+      state.textBlockClosed = false;
+      results.push({
+        type: "content_block_start",
+        index: state.textBlockIndex,
+        content_block: { type: "text", text: "" },
+      });
+    }
+    results.push({
+      type: "content_block_delta",
+      index: state.textBlockIndex,
+      delta: { type: "text_delta", text: refusalText },
+    });
+  }
+
   // Tool calls
   if (delta?.tool_calls) {
     for (const tc of delta.tool_calls) {
@@ -872,6 +887,7 @@ export function openaiToClaudeResponse(chunk, state) {
     }
 
     state.claudeFinishEmitted = true;
+    state.pendingRefusalWhitespace = undefined;
     stopThinkingBlock(state, results);
 
     // Both preamble strippers buffer while a construct is still undecided (a
@@ -1021,7 +1037,7 @@ export function openaiToClaudeResponse(chunk, state) {
     state.finishReason = overrideFinishReason;
 
     // Use tracked usage (will be estimated in stream.js if not valid)
-    const finalUsage = toClaudeClientUsage(state.usage);
+    const finalUsage = toClaudeClientUsage(state.usage, state);
     results.push({
       type: "message_delta",
       delta: { stop_reason: openAIFinishReasonToClaudeStopReason(overrideFinishReason) },
