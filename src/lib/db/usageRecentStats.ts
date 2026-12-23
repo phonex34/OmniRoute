@@ -10,6 +10,8 @@ export function getRecentUsageRows(sinceIso: string, untilIso: string): unknown[
           provider,
           model,
           COALESCE(service_tier, 'standard') as service_tier,
+          -- Each request's own prompt size picks its long-context tier; summing would cross it.
+          COALESCE(tokens_input, 0) as pricing_input_tokens,
           COUNT(*) as request_count,
           ${cacheReadUnknownCountSql(
             RAW_CACHE_READ_SQL,
@@ -29,7 +31,8 @@ export function getRecentUsageRows(sinceIso: string, untilIso: string): unknown[
           COALESCE(SUM(COALESCE(provider_cost_usd, calculated_cost_usd)), 0.0) as stored_cost
         FROM usage_history
         WHERE timestamp >= ? AND timestamp <= ?
-        GROUP BY minute, provider, model, service_tier
+        GROUP BY minute, provider, model, COALESCE(service_tier, 'standard'),
+          COALESCE(tokens_input, 0)
       `
     )
     .all(sinceIso, untilIso);
