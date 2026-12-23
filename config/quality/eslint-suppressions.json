@@ -3828,11 +3828,6 @@
       "count": 6
     }
   },
-  "tests/unit/provider-nodes-route.test.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 13
-    }
-  },
   "tests/unit/provider-nodes-validate-modelid.test.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 8

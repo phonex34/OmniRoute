@@ -7,6 +7,7 @@ import { FREE_MODEL_BUDGETS } from "../../open-sse/config/freeModelCatalog.data.
 import { getStaticModelsForProvider } from "../../src/lib/providers/staticModels.ts";
 import { LMARENA_DIRECT_MODEL_ENTRIES } from "../../open-sse/config/providers/registry/lmarena/directModels.ts";
 import { getResolvedModelCapabilities } from "../../src/lib/modelCapabilities.ts";
+import { IMAGE_PROVIDERS } from "../../open-sse/config/imageRegistryData.ts";
 
 test("T28: gemini AI Studio catalog includes current preview models", () => {
   // Gemini (AI Studio) carries a small hardcoded fallback for first-run UX when no
@@ -96,7 +97,6 @@ test("T28: retired Qwen ids stay absent while official Qwen Cloud providers rema
 });
 
 test("T28: lmarena registry seeds Direct-chat Text/search; image models in IMAGE_PROVIDERS", async () => {
-  const { IMAGE_PROVIDERS } = await import("../../open-sse/config/imageRegistry.ts");
   const lmarenaIds = REGISTRY.lmarena.models.map((m) => m.id);
   const imageIds = (IMAGE_PROVIDERS.lmarena?.models || []).map((m: { id: string }) => m.id);
 
