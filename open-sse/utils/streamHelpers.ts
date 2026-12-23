@@ -143,16 +143,25 @@ function extractSseDataLine(line: string): string | null {
 
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
-type ClaudeFrameVerdict = { kind: "invalid" } | { kind: "stop"; payload: SSEJsonPayload } | null;
+type ClaudeFrameVerdict =
+  | { kind: "invalid" }
+  | { kind: "empty" }
+  | { kind: "stop"; payload: SSEJsonPayload }
+  | null;
 
 /**
  * Validate one native Claude frame against the shared SSE framing rules.
  * A named `event:` must agree with the payload `type`; an event with no data is
- * only legal when it is not a phantom `message_stop`.
+ * only legal when it is not a phantom `message_stop`. A relay keepalive whose
+ * whole data is `{}` carries nothing, so it is dropped instead of failing the
+ * stream (forwarded as-is it crashes strict Anthropic clients).
  */
 function claudeFrameVerdict(passthroughLines: string[], dataLines: string[]): ClaudeFrameVerdict {
   const named = passthroughLines.filter((line) => line.startsWith("event:"));
   const event = named.length ? named[named.length - 1].slice(6).trim() : "";
+  if (dataLines.length === 1 && dataLines[0].trim() === "{}" && event !== "message_stop") {
+    return { kind: "empty" };
+  }
   const parsed = dataLines.length ? parseSSEDataLines(dataLines, { logWarning: false }) : null;
   const badPayload =
     dataLines.length > 0 &&
@@ -255,8 +264,9 @@ export function createSSEDataLineNormalizer(
 
     if (options.guardClaude) {
       const verdict = claudeFrameVerdict(passthroughLines, dataLines);
-      if (verdict?.kind === "invalid") {
-        invalid = true;
+      if (verdict?.kind === "invalid" || verdict?.kind === "empty") {
+        // `invalid` is a latch: an `empty` keepalive must never clear an earlier failure.
+        if (verdict.kind === "invalid") invalid = true;
         resetPending();
         return;
       }
@@ -371,15 +381,48 @@ function hasOpenAICompatibleStreamValue(parsed: Record<string, unknown>): boolea
     const delta = isRecord(choice.delta) ? choice.delta : null;
     if (!delta) return false;
     if (typeof delta.content === "string" && delta.content.length > 0) return true;
-    if (typeof delta.refusal === "string" && delta.refusal.length > 0) return true;
+    if (typeof delta.refusal === "string" && delta.refusal.trim().length > 0) return true;
     if (hasAnyReasoningSignal(delta)) return true;
     return Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0;
   });
 }
 
+function hasResponsesPartValue(part: unknown): boolean {
+  if (!isRecord(part)) return false;
+  if (part.type === "refusal") {
+    return typeof part.refusal === "string" && part.refusal.trim().length > 0;
+  }
+  return typeof part.text === "string" && part.text.trim().length > 0;
+}
+
+function hasResponsesItemValue(item: unknown): boolean {
+  if (!isRecord(item)) return false;
+  if (item.type === "function_call") {
+    return typeof item.name === "string" && item.name.length > 0;
+  }
+  if (item.type === "compaction") {
+    return typeof item.encrypted_content === "string" && item.encrypted_content.length > 0;
+  }
+  if (
+    item.type === "reasoning" &&
+    typeof item.encrypted_content === "string" &&
+    item.encrypted_content.length > 0
+  ) {
+    return true;
+  }
+  return (
+    (Array.isArray(item.content) && item.content.some(hasResponsesPartValue)) ||
+    (Array.isArray(item.summary) && item.summary.some(hasResponsesPartValue))
+  );
+}
+
 function hasResponsesStreamValue(parsed: Record<string, unknown>, eventType = ""): boolean {
   const type = typeof parsed.type === "string" ? parsed.type : eventType;
   if (!type.startsWith("response.")) return false;
+  if (type === "response.refusal.delta" || type === "response.refusal.done") {
+    const refusal = parsed.delta ?? parsed.refusal;
+    return typeof refusal === "string" && refusal.trim().length > 0;
+  }
 
   if (
     type === "response.output_text.delta" ||
@@ -390,21 +433,22 @@ function hasResponsesStreamValue(parsed: Record<string, unknown>, eventType = ""
     return (
       (typeof parsed.delta === "string" && parsed.delta.length > 0) ||
       (typeof parsed.text === "string" && parsed.text.length > 0) ||
+      (typeof parsed.refusal === "string" && parsed.refusal.length > 0) ||
       (typeof parsed.arguments === "string" && parsed.arguments.length > 0)
     );
   }
 
   if (type === "response.output_item.added" || type === "response.output_item.done") {
-    return isRecord(parsed.item);
+    return hasResponsesItemValue(parsed.item);
   }
 
-  if (type === "response.content_part.added") {
-    return isRecord(parsed.part);
+  if (type === "response.content_part.added" || type === "response.content_part.done") {
+    return hasResponsesPartValue(parsed.part);
   }
 
   if (type === "response.completed" && isRecord(parsed.response)) {
     const output = parsed.response.output;
-    return Array.isArray(output) && output.length > 0;
+    return Array.isArray(output) && output.some(hasResponsesItemValue);
   }
 
   return false;
@@ -513,6 +557,7 @@ export function hasValuableContent(chunk: Record<string, unknown>, format: strin
     const delta = isRecord(firstChoice?.delta) ? firstChoice.delta : null;
     if (!firstChoice || !delta) return false;
     if (typeof delta.content === "string" && delta.content.length > 0) return true;
+    // Refusal separators are meaningful deltas; the translator validates the whole part.
     if (typeof delta.refusal === "string" && delta.refusal.length > 0) return true;
     if (hasAnyReasoningSignal(delta)) return true;
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
@@ -526,13 +571,21 @@ export function hasValuableContent(chunk: Record<string, unknown>, format: strin
 
   // Claude format
   if (format === FORMATS.CLAUDE) {
+    // A typeless Claude object (e.g. `{}`) serializes to `data: {}` and crashes
+    // strict Anthropic clients with "No matching discriminator" at path ["type"].
+    if (typeof chunk.type !== "string" || chunk.type.length === 0) return false;
     const isContentBlockDelta = chunk.type === "content_block_delta";
     if (isContentBlockDelta) {
       const delta = isRecord(chunk.delta) ? chunk.delta : {};
       const hasText = typeof delta.text === "string" && delta.text.length > 0;
       const hasThinking = typeof delta.thinking === "string" && delta.thinking.length > 0;
       const hasInputJson = typeof delta.partial_json === "string" && delta.partial_json.length > 0;
-      if (!hasText && !hasThinking && !hasInputJson) return false;
+      // A signature_delta carries the thinking block's cryptographic signature in
+      // `delta.signature` with no text/thinking/partial_json. Dropping it as "empty"
+      // strips the signature from the client's thinking block, so the next multi-turn
+      // replay sends an unsigned thinking block that Anthropic then rejects.
+      const hasSignature = typeof delta.signature === "string" && delta.signature.length > 0;
+      if (!hasText && !hasThinking && !hasInputJson && !hasSignature) return false;
     }
     return true;
   }
@@ -616,7 +669,11 @@ export function formatSSE(data: unknown, sourceFormat: string): string {
   data = cleanPerfMetrics(data);
 
   // Claude format
-  if (sourceFormat === FORMATS.CLAUDE && isRecord(data) && data.type) {
+  if (sourceFormat === FORMATS.CLAUDE && isRecord(data)) {
+    // Drop typeless Claude payloads: serializing `{}` here crashes strict Anthropic
+    // clients (zod discriminatedUnion on `type`, path ["type"]). Last-line defense for
+    // every Claude SSE path, not just passthrough.
+    if (typeof data.type !== "string" || data.type.length === 0) return "";
     return `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
   }
 

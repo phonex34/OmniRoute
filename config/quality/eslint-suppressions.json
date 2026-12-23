@@ -1313,11 +1313,6 @@
       "count": 1
     }
   },
-  "src/lib/usage/apiKeyUsageLimits.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "src/lib/usage/fetcher.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 7
@@ -4128,11 +4123,6 @@
       "count": 9
     }
   },
-  "tests/unit/schema-coercion.test.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 12
-    }
-  },
   "tests/unit/search-blocked-providers.test.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 1
@@ -4366,11 +4356,6 @@
   "tests/unit/t08-allowed-connections.test.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 1
-    }
-  },
-  "tests/unit/t19-codex-responses-empty-content.test.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
     }
   },
   "tests/unit/t23-t24-fallback-resilience.test.ts": {
@@ -4677,11 +4662,6 @@
   "tests/unit/universal-handoff.test.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 16
-    }
-  },
-  "tests/unit/usage-analytics-route.test.ts": {
-    "@typescript-eslint/no-unused-vars": {
-      "count": 1
     }
   },
   "tests/unit/usage-analytics.test.ts": {
