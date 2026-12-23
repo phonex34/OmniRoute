@@ -106,13 +106,37 @@ function isPastResetWindow(resetAt: any): boolean {
   return Number.isFinite(resetTime) && Date.now() >= resetTime;
 }
 
-function getResetAdjustedQuota(quota: any) {
+const RESET_ROLLOVER_GRACE_MS = 10 * 60_000;
+
+/**
+ * A past `resetAt` means one of two things: the quota window genuinely rolled
+ * over (so the counter is about to zero and we optimistically show 100% until
+ * the next fetch confirms), OR the whole payload is stale and its reset time
+ * lapsed only because the data is old. The discriminator is the fetch age: a
+ * real rollover comes from a recent fetch whose reset just crossed `now`; a
+ * stale payload was fetched hours ago. Only treat it as a rollover when the
+ * fetch is recent — otherwise a 7h-old cache would wrongly render 100% left.
+ */
+function isGenuineResetRollover(resetAt: any, fetchedAt: any): boolean {
+  if (!isPastResetWindow(resetAt)) return false;
+  const fetched =
+    typeof fetchedAt === "number"
+      ? fetchedAt
+      : typeof fetchedAt === "string"
+        ? Date.parse(fetchedAt)
+        : NaN;
+  if (!Number.isFinite(fetched)) return false;
+  return Date.now() - fetched <= RESET_ROLLOVER_GRACE_MS;
+}
+
+function getResetAdjustedQuota(quota: any, fetchedAt?: any) {
   const usedRaw = Number(quota?.used || 0);
   const totalRaw = Number(quota?.total || 0);
   const total = Number.isFinite(totalRaw) ? totalRaw : 0;
   const remainingRaw = safePercentage(quota?.remainingPercentage);
   const hasPendingUsage = usedRaw > 0 || (remainingRaw !== undefined && remainingRaw < 100);
-  const staleAfterReset = isPastResetWindow(quota?.resetAt || null) && hasPendingUsage;
+  const staleAfterReset =
+    isGenuineResetRollover(quota?.resetAt || null, fetchedAt) && hasPendingUsage;
 
   return {
     staleAfterReset,
@@ -122,8 +146,8 @@ function getResetAdjustedQuota(quota: any) {
   };
 }
 
-function normalizeQuotaEntry(name: string, quota: any = {}, extras: any = {}) {
-  const adjusted = getResetAdjustedQuota(quota);
+function normalizeQuotaEntry(name: string, quota: any = {}, extras: any = {}, fetchedAt?: any) {
+  const adjusted = getResetAdjustedQuota(quota, fetchedAt);
   const remaining = Number(quota?.remaining);
   return {
     name,
@@ -149,7 +173,12 @@ function normalizeQuotaEntry(name: string, quota: any = {}, extras: any = {}) {
 
 function parseGeneric(data: any) {
   const quotas = quotaEntries(data).map(([name, quota]) =>
-    normalizeQuotaEntry(name, quota, typeof quota?.unit === "string" ? { unit: quota.unit } : {})
+    normalizeQuotaEntry(
+      name,
+      quota,
+      typeof quota?.unit === "string" ? { unit: quota.unit } : {},
+      data?.fetchedAt
+    )
   );
   const bankedResetCredits = Number(data?.bankedResetCredits);
   if (Number.isFinite(bankedResetCredits) && bankedResetCredits >= 0) {
@@ -165,22 +194,32 @@ function parseGithub(data: any) {
     .filter(([, quota]) => quota?.creditsUsed !== undefined || !isUnlimitedEmpty(quota))
     .map(([name, quota]) =>
       quota?.creditsUsed !== undefined
-        ? normalizeQuotaEntry(name, quota, {
-            creditsUsed: Number(quota.creditsUsed) || 0,
-            unlimited: quota.unlimited === true,
-          })
-        : normalizeQuotaEntry(name, quota)
+        ? normalizeQuotaEntry(
+            name,
+            quota,
+            {
+              creditsUsed: Number(quota.creditsUsed) || 0,
+              unlimited: quota.unlimited === true,
+            },
+            data?.fetchedAt
+          )
+        : normalizeQuotaEntry(name, quota, {}, data?.fetchedAt)
     );
 }
 
 function parseGlmFamily(data: any) {
   const quotas = quotaEntries(data).map(([name, quota]) =>
-    normalizeQuotaEntry(name, quota, {
-      displayName: quota?.displayName,
-      details: Array.isArray(quota?.details) ? quota.details : undefined,
-      isPercentageOnly:
-        Number(quota?.total || 0) === 100 && quota?.remainingPercentage !== undefined,
-    })
+    normalizeQuotaEntry(
+      name,
+      quota,
+      {
+        displayName: quota?.displayName,
+        details: Array.isArray(quota?.details) ? quota.details : undefined,
+        isPercentageOnly:
+          Number(quota?.total || 0) === 100 && quota?.remainingPercentage !== undefined,
+      },
+      data?.fetchedAt
+    )
   );
 
   // GLM Coding Plan Reset Cards, surfaced by getGlmUsage alongside the windows.
@@ -212,23 +251,30 @@ function buildCreditsQuota(
   };
 }
 
-function parseAntigravityQuota(modelKey: string, quota: any) {
+function parseAntigravityQuota(modelKey: string, quota: any, fetchedAt?: any) {
   if (modelKey === "credits") {
     const remaining = Number(quota?.remaining ?? 0);
     return buildCreditsQuota("credits", remaining, remaining > 50 ? 100 : remaining > 10 ? 60 : 20);
   }
   if (modelKey === "models" || isUnlimitedEmpty(quota)) return null;
-  return normalizeQuotaEntry(modelKey, quota, {
+  return normalizeQuotaEntry(
     modelKey,
-    isPercentageOnly: quota?.fractionReported === true,
-    ...(quota?.quotaSource ? { quotaSource: quota.quotaSource } : {}),
-    ...(quota?.fractionReported !== undefined ? { fractionReported: quota.fractionReported } : {}),
-  });
+    quota,
+    {
+      modelKey,
+      isPercentageOnly: quota?.fractionReported === true,
+      ...(quota?.quotaSource ? { quotaSource: quota.quotaSource } : {}),
+      ...(quota?.fractionReported !== undefined
+        ? { fractionReported: quota.fractionReported }
+        : {}),
+    },
+    fetchedAt
+  );
 }
 
 function parseAntigravity(data: any) {
   return quotaEntries(data)
-    .map(([modelKey, quota]) => parseAntigravityQuota(modelKey, quota))
+    .map(([modelKey, quota]) => parseAntigravityQuota(modelKey, quota, data?.fetchedAt))
     .filter(Boolean);
 }
 
@@ -249,10 +295,15 @@ function buildBankedResetCreditsQuota(count?: number) {
 
 function parseCodex(data: any) {
   const quotas = quotaEntries(data).map(([quotaType, quota]) =>
-    normalizeQuotaEntry(quotaType, quota, {
-      displayName: quota?.displayName,
-      isPercentageOnly: true,
-    })
+    normalizeQuotaEntry(
+      quotaType,
+      quota,
+      {
+        displayName: quota?.displayName,
+        isPercentageOnly: true,
+      },
+      data?.fetchedAt
+    )
   );
 
   if (data?.resetCreditRedemptionPending === true) {
@@ -315,11 +366,16 @@ function parseClaude(data: any) {
   const quotas = quotaEntries({
     quotas: { ...visibleQuotas(data.quotas), ...visibleQuotas(data.modelQuotas) },
   }).map(([name, quota]) =>
-    normalizeQuotaEntry(name, quota, {
-      isPercentageOnly: true,
-      // usage/claudeQuota.ts puts weekly_scoped into modelQuotas, not account quotas.
-      modelScoped: Object.hasOwn(data.modelQuotas ?? {}, name),
-    })
+    normalizeQuotaEntry(
+      name,
+      quota,
+      {
+        isPercentageOnly: true,
+        // usage/claudeQuota.ts puts weekly_scoped into modelQuotas, not account quotas.
+        modelScoped: Object.hasOwn(data.modelQuotas ?? {}, name),
+      },
+      data?.fetchedAt
+    )
   );
 
   if (data?.extraUsage?.is_enabled) {
@@ -334,9 +390,9 @@ function parseClaude(data: any) {
   return quotas;
 }
 
-function parseDeepseekQuota(quotaKey: string, quota: any) {
+function parseDeepseekQuota(quotaKey: string, quota: any, fetchedAt?: any) {
   const match = quotaKey.match(/^credits(?:_([a-z]{3}))?$/);
-  if (!match) return normalizeQuotaEntry(quotaKey, quota);
+  if (!match) return normalizeQuotaEntry(quotaKey, quota, {}, fetchedAt);
   const remaining = Number(quota?.remaining ?? 0);
   const currency = quota?.currency ?? (match[1] ? match[1].toUpperCase() : "USD");
   return buildCreditsQuota(currency, remaining, remaining > 20 ? 100 : remaining > 5 ? 60 : 20, {
@@ -345,7 +401,9 @@ function parseDeepseekQuota(quotaKey: string, quota: any) {
 }
 
 function parseDeepseek(data: any) {
-  return quotaEntries(data).map(([quotaKey, quota]) => parseDeepseekQuota(quotaKey, quota));
+  return quotaEntries(data).map(([quotaKey, quota]) =>
+    parseDeepseekQuota(quotaKey, quota, data?.fetchedAt)
+  );
 }
 
 // #10078 follow-up: AgentRouter's `quotas.balance` entry (open-sse/services/usage/agentrouter.ts)
@@ -372,15 +430,20 @@ function parseAgentrouter(data: any) {
 // Ollama Cloud `/api/balance` (open-sse/services/ollamaCloudBalance.ts) reports purchased
 // credits as a `credits` USD balance next to the monthly/session/weekly percent windows. Route
 // that row through buildCreditsQuota() so it renders as "$X.XX", not as a percentage bar.
-function normalizeOllamaWindow(name: string, quota: any) {
-  if (quota?.ollamaApiBalance !== true) return normalizeQuotaEntry(name, quota);
+function normalizeOllamaWindow(name: string, quota: any, fetchedAt?: any) {
+  if (quota?.ollamaApiBalance !== true) return normalizeQuotaEntry(name, quota, {}, fetchedAt);
   // A fresh API balance is authoritative even when the reported period end is in the past.
-  return normalizeQuotaEntry(name, { ...quota, resetAt: null }, { resetAt: quota.resetAt });
+  return normalizeQuotaEntry(
+    name,
+    { ...quota, resetAt: null },
+    { resetAt: quota.resetAt },
+    fetchedAt
+  );
 }
 
 function parseOllamaCloud(data: any) {
   return quotaEntries(data).map(([quotaKey, quota]) => {
-    if (quotaKey !== "credits") return normalizeOllamaWindow(quotaKey, quota);
+    if (quotaKey !== "credits") return normalizeOllamaWindow(quotaKey, quota, data?.fetchedAt);
     const remaining = Math.max(0, Number(quota?.remaining ?? 0) || 0);
     const currency = quota?.currency || "USD";
     return buildCreditsQuota("credits", remaining, remaining > 0 ? 100 : 0, { currency });
@@ -395,8 +458,8 @@ function parseOllamaCloud(data: any) {
 // instead of the dollar balance. Route it through buildCreditsQuota() (same
 // shape DeepSeek/AgentRouter credits rows use) so the credit count renders as
 // USD. Free-tier request windows keep the generic percentage treatment.
-function parseOpenrouterQuota(quotaKey: string, quota: any) {
-  if (quotaKey !== "credits") return normalizeQuotaEntry(quotaKey, quota);
+function parseOpenrouterQuota(quotaKey: string, quota: any, fetchedAt?: any) {
+  if (quotaKey !== "credits") return normalizeQuotaEntry(quotaKey, quota, {}, fetchedAt);
   // OpenRouter backend (PRs #12256 + #12468) reports a positive-denominator
   // PAYG payload (used, total, remaining, remainingPercentage) and a
   // balance-only payload under legacy keys. The credits renderer in
@@ -418,7 +481,9 @@ function parseOpenrouterQuota(quotaKey: string, quota: any) {
   return buildCreditsQuota("credits", remaining, remainingPercentage, { currency });
 }
 function parseOpenrouter(data: any) {
-  return quotaEntries(data).map(([quotaKey, quota]) => parseOpenrouterQuota(quotaKey, quota));
+  return quotaEntries(data).map(([quotaKey, quota]) =>
+    parseOpenrouterQuota(quotaKey, quota, data?.fetchedAt)
+  );
 }
 
 // A zero Vercel balance carries an explicit unfunded/auth message. Drop the
