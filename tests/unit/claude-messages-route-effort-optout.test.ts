@@ -250,8 +250,18 @@ test("a model that rejects disabled thinking gets effort low for an effort opt-o
   for (const provider of NATIVE_PROVIDERS) {
     for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"]) {
       const cases: Record<string, [Body, Body]> = {
-        "disabled object alone": [DISABLED, {}],
-        "disabled object and none": [{ ...DISABLED, reasoning_effort: "none" }, lowest],
+        // Sonnet 5.5 has a lowest setting that keeps thinking off, so a client's own disabled
+        // object stays honored as between_tools.
+        "disabled object alone": [
+          DISABLED,
+          model === "claude-sonnet-5-5" ? { thinking: { type: "between_tools" } } : {},
+        ],
+        "disabled object and none": [
+          { ...DISABLED, reasoning_effort: "none" },
+          model === "claude-sonnet-5-5"
+            ? { thinking: { type: "between_tools" }, ...lowest }
+            : lowest,
+        ],
         "adaptive object and none": [
           { ...adaptive, reasoning_effort: "none" },
           { ...adaptive, ...lowest },

@@ -155,9 +155,15 @@ const implausibleUsage = {
 };
 
 async function chatUsageFromResponsesUpstream(withNewline: boolean) {
+  // The completion carries real output: a completed turn with none is rejected as empty, which
+  // is not what this test is about.
+  const completed = responsesCompleted(implausibleUsage);
+  completed.response.output = [
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "hello" }] },
+  ] as never;
   const frames = [
     `event: response.created\ndata: ${JSON.stringify(responsesCreated)}\n\n`,
-    `data: ${JSON.stringify(responsesCompleted(implausibleUsage))}${withNewline ? "\n\n" : ""}`,
+    `data: ${JSON.stringify(completed)}${withNewline ? "\n\n" : ""}`,
   ];
   const src = new ReadableStream({
     start(c) {

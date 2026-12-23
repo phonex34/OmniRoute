@@ -9,6 +9,7 @@ import {
   readCacheWriteUsage,
 } from "../../utils/cacheWriteUsage.ts";
 import { FORMATS } from "../formats.ts";
+import { convertStopReason } from "./claude-to-openai.ts";
 import { appendToolCallArgumentDelta } from "../../utils/toolCallArguments.ts";
 import {
   findToolCallSchema,
@@ -17,6 +18,7 @@ import {
   repairToolCallJson,
 } from "../helpers/toolCallShim.ts";
 import { chargeRetained } from "../../utils/streamRetainedBudget.ts";
+import { storeClaudeThinkingBlocks } from "../../services/claudeThinkingStore.ts";
 import { translatorToolCallLifecycle } from "./openai-responses/toolCallLifecycle.ts";
 import { projectCompletedStreamError } from "../../utils/streamErrorFormat.ts";
 import { fallbackToolCallId } from "../helpers/toolCallHelper.ts";
@@ -74,6 +76,7 @@ import {
   bindResponsesTextItem,
   closeResponsesTextSnapshots,
   recordResponsesTextDelta,
+  reconcileResponsesContentPartDone,
   reconcileResponsesTextDone,
   synthesizeTextItemSnapshot,
   recoverTextSnapshotsByOutputIndex,
@@ -502,7 +505,7 @@ function buildDenseOutput(state) {
 }
 
 // Helper functions
-function startReasoning(state, emit, requestedIdx) {
+function startReasoning(state, emit, requestedIdx, deferSummary = false) {
   // A done item takes no new deltas: reasoning that comes back after content opens a new item.
   // The new item (and any reasoning after a message or tool call) needs a free output_index.
   const reopen = state.reasoningId && state.reasoningDone;
@@ -515,6 +518,7 @@ function startReasoning(state, emit, requestedIdx) {
       state.reasoningBuf = "";
       state.reasoningDone = false;
       state.reasoningPartAdded = false;
+      delete state.reasoningEncryptedContent;
     }
     state.reasoningId = `rs_${state.responseId}_${idx}`;
     state.reasoningIndex = idx;
@@ -527,19 +531,31 @@ function startReasoning(state, emit, requestedIdx) {
       item: { id: state.reasoningId, type: "reasoning", summary: [], status: "in_progress" },
     });
 
-    emit("response.reasoning_summary_part.added", {
-      type: "response.reasoning_summary_part.added",
-      item_id: state.reasoningId,
-      output_index: idx,
-      summary_index: 0,
-      part: { type: "summary_text", text: "" },
-    });
-    state.reasoningPartAdded = true;
+    if (!deferSummary) {
+      emit("response.reasoning_summary_part.added", {
+        type: "response.reasoning_summary_part.added",
+        item_id: state.reasoningId,
+        output_index: idx,
+        summary_index: 0,
+        part: { type: "summary_text", text: "" },
+      });
+      state.reasoningPartAdded = true;
+    }
   }
 }
 
 function emitReasoningDelta(state, emit, text) {
   if (!text) return;
+  if (!state.reasoningPartAdded) {
+    emit("response.reasoning_summary_part.added", {
+      type: "response.reasoning_summary_part.added",
+      item_id: state.reasoningId,
+      output_index: state.reasoningIndex,
+      summary_index: 0,
+      part: { type: "summary_text", text: "" },
+    });
+    state.reasoningPartAdded = true;
+  }
   if (chargeRetained(state, text.length)) state.reasoningBuf += text;
   emit("response.reasoning_summary_text.delta", {
     type: "response.reasoning_summary_text.delta",
@@ -552,30 +568,36 @@ function emitReasoningDelta(state, emit, text) {
 
 function closeReasoning(state, emit) {
   if (state.reasoningId && !state.reasoningDone) {
+    const hasSummary = state.reasoningBuf.length > 0;
     state.reasoningDone = true;
 
-    emit("response.reasoning_summary_text.done", {
-      type: "response.reasoning_summary_text.done",
-      item_id: state.reasoningId,
-      output_index: state.reasoningIndex,
-      summary_index: 0,
-      text: state.reasoningBuf,
-    });
+    if (hasSummary) {
+      emit("response.reasoning_summary_text.done", {
+        type: "response.reasoning_summary_text.done",
+        item_id: state.reasoningId,
+        output_index: state.reasoningIndex,
+        summary_index: 0,
+        text: state.reasoningBuf,
+      });
 
-    emit("response.reasoning_summary_part.done", {
-      type: "response.reasoning_summary_part.done",
-      item_id: state.reasoningId,
-      output_index: state.reasoningIndex,
-      summary_index: 0,
-      part: { type: "summary_text", text: state.reasoningBuf },
-    });
+      emit("response.reasoning_summary_part.done", {
+        type: "response.reasoning_summary_part.done",
+        item_id: state.reasoningId,
+        output_index: state.reasoningIndex,
+        summary_index: 0,
+        part: { type: "summary_text", text: state.reasoningBuf },
+      });
+    }
 
-    const reasoningItem = {
+    const reasoningItem: Record<string, unknown> = {
       id: state.reasoningId,
       type: "reasoning",
-      summary: [{ type: "summary_text", text: state.reasoningBuf }],
+      summary: hasSummary ? [{ type: "summary_text", text: state.reasoningBuf }] : [],
       status: "completed",
     };
+    if (typeof state.reasoningEncryptedContent === "string") {
+      reasoningItem.encrypted_content = state.reasoningEncryptedContent;
+    }
 
     emit("response.output_item.done", {
       type: "response.output_item.done",
@@ -623,6 +645,17 @@ function resolveMessageIndex(state, requestedIdx) {
     (state.msgIndexAlias ??= {})[requestedIdx] = idx;
   }
   return idx;
+}
+
+// Reset the reasoning bookkeeping so a following thinking block starts a fresh
+// reasoning item instead of appending to the closed one.
+function resetReasoningState(state) {
+  state.reasoningId = "";
+  state.reasoningIndex = -1;
+  state.reasoningBuf = "";
+  state.reasoningPartAdded = false;
+  state.reasoningDone = false;
+  delete state.reasoningEncryptedContent;
 }
 
 // Where the message requested at `requestedIdx` actually lives (see above).
@@ -1581,7 +1614,7 @@ function openaiResponsesToOpenAIResponseStream(chunk, state) {
     state.toolCallOutputIndexToCallId = new Map();
   }
 
-  // Text content delta
+  // Text/refusal deltas and snapshots (refusal surfaces as native `delta.refusal`).
   if (eventType === "response.output_text.delta" || eventType === "response.refusal.delta") {
     const delta = data.delta;
     if (typeof delta !== "string" || !delta) return null;
@@ -1605,6 +1638,9 @@ function openaiResponsesToOpenAIResponseStream(chunk, state) {
         refusal ? "refusal" : "content"
       )
     );
+  }
+  if (eventType === "response.content_part.done") {
+    return textChunkResult(reconcileResponsesContentPartDone(state, data));
   }
   if (eventType === "response.output_item.added" && data.item?.type === "message") {
     bindResponsesTextItem(state, data.item, data.output_index);
@@ -2084,6 +2120,188 @@ function openaiResponsesToOpenAIResponseStream(chunk, state) {
   return null;
 }
 
+// The direct Claude → Responses lane bypasses claude-to-openai's capture pass.
+// Retain the original signed blocks, not the client-facing reasoning summaries.
+function flushClaudeResponsesThinking(state) {
+  if (state.claudeResponsesThinkingFlushed) return;
+  state.claudeResponsesThinkingFlushed = true;
+  if (!(state.claudeResponsesContentBlocks instanceof Map)) return;
+  // Release store contract (#17324): ordered thinking / redacted_thinking / tool_use content.
+  storeClaudeThinkingBlocks({
+    content: [...state.claudeResponsesContentBlocks.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, block]) => block),
+    provider: state.provider,
+    model: state.model,
+    // Signatures are org-scoped (#17324): the store refuses unbound entries.
+    connectionId: state.connectionId,
+  });
+}
+
+/**
+ * Claude's `usage` carries input/output plus cache counters. `response.completed` reads
+ * `state.responsesUsage` (Responses token fields) while billing reads the flat counters
+ * on `state.usage`, so both views are filled together — missing fields keep the value
+ * already accounted for by an earlier chunk (message_delta only repeats output_tokens).
+ */
+function setClaudeResponsesUsage(state, usage) {
+  const previous = state.responsesUsage;
+  const inputTokens =
+    typeof usage.input_tokens === "number" ? usage.input_tokens : (previous?.input_tokens ?? 0);
+  // Same rule as claude-to-openai: a negative or non-finite count is not usage.
+  const reportedOutput = usage.output_tokens;
+  const outputTokens =
+    typeof reportedOutput === "number" && Number.isFinite(reportedOutput) && reportedOutput >= 0
+      ? reportedOutput
+      : (previous?.output_tokens ?? 0);
+  const cacheFields = mergeCacheCreationFields(previous, usage);
+  const cacheDetails = resolveResponsesCacheUsageDetails({ ...usage, ...cacheFields });
+  const flatCached = usage.cache_read_input_tokens ?? usage.cached_tokens;
+  const cachedTokens =
+    typeof flatCached === "number" && Number.isFinite(flatCached) ? flatCached : 0;
+  const responsesUsage = {
+    ...cacheFields,
+    input_tokens: inputTokens,
+    // Only a prompt that actually had cache accounting carries token details; a plain
+    // exchange keeps the flat Responses usage shape (no cache counters to report).
+    ...(cachedTokens > 0 || cacheDetails
+      ? { input_tokens_details: { cached_tokens: cachedTokens, ...(cacheDetails || {}) } }
+      : {}),
+    output_tokens: outputTokens,
+    total_tokens: inputTokens + outputTokens,
+  };
+  state.responsesUsage = responsesUsage;
+  state.usage = responsesUsage;
+}
+
+export function claudeToOpenAIResponsesResponse(chunk, state) {
+  if (!chunk) return flushEvents(state);
+
+  const { events, emit } = createEventEmitter(state);
+
+  if (chunk.type === "message_start") {
+    state.responseId = `resp_${chunk.message?.id || Date.now()}`;
+    state.model = chunk.message?.model;
+    state.claudeResponsesContentBlocks = new Map();
+    state.claudeResponsesThinkingFlushed = false;
+    const usage = chunk.message?.usage;
+    if (usage && typeof usage === "object" && typeof usage.input_tokens === "number") {
+      setClaudeResponsesUsage(state, { ...usage, output_tokens: 0 });
+    }
+    state.started = true;
+    const response = {
+      id: state.responseId,
+      object: "response",
+      created_at: state.created,
+      status: "in_progress",
+      background: false,
+      error: null,
+      output: [],
+      ...(state.model ? { model: state.model } : {}),
+    };
+    emit("response.created", { type: "response.created", response });
+    emit("response.in_progress", { type: "response.in_progress", response });
+    return events;
+  }
+
+  if (chunk.type === "content_block_start") {
+    const block = chunk.content_block;
+    if (block?.type === "thinking") {
+      state.claudeResponsesContentBlocks.set(chunk.index, {
+        type: "thinking",
+        thinking: typeof block.thinking === "string" ? block.thinking : "",
+        signature: typeof block.signature === "string" ? block.signature : "",
+      });
+    } else if (block?.type === "redacted_thinking") {
+      state.claudeResponsesContentBlocks.set(chunk.index, {
+        type: "redacted_thinking",
+        data: block.data,
+      });
+    } else if (block?.type === "tool_use") {
+      state.claudeResponsesContentBlocks.set(chunk.index, { type: "tool_use", id: block.id });
+    }
+    if (block?.type === "thinking" || block?.type === "redacted_thinking") {
+      if (state.reasoningId && !state.reasoningDone) closeReasoning(state, emit);
+      if (state.reasoningDone) resetReasoningState(state);
+      const isRedacted = block.type === "redacted_thinking";
+      if (isRedacted && typeof block.data === "string") {
+        state.reasoningEncryptedContent = block.data;
+      }
+      startReasoning(state, emit, chunk.index, true);
+    } else if (block?.type === "text") {
+      if (state.reasoningId && !state.reasoningDone) closeReasoning(state, emit);
+      state.currentTextIndex = chunk.index;
+    } else if (block?.type === "tool_use") {
+      if (state.reasoningId && !state.reasoningDone) closeReasoning(state, emit);
+      for (const index in state.msgItemAdded) closeMessage(state, emit, index);
+      emitToolCall(state, emit, {
+        index: chunk.index,
+        id: block.id,
+        function: { name: state.toolNameMap?.get(block.name) || block.name, arguments: "" },
+      });
+    }
+    return events;
+  }
+
+  if (chunk.type === "content_block_delta") {
+    const delta = chunk.delta;
+    if (delta?.type === "thinking_delta" && typeof delta.thinking === "string") {
+      startReasoning(state, emit, chunk.index);
+      const tracked = state.claudeResponsesContentBlocks.get(chunk.index);
+      if (tracked?.type === "thinking") tracked.thinking += delta.thinking;
+      emitReasoningDelta(state, emit, delta.thinking);
+    } else if (delta?.type === "signature_delta" && typeof delta.signature === "string") {
+      const tracked = state.claudeResponsesContentBlocks.get(chunk.index);
+      if (tracked?.type === "thinking") {
+        tracked.signature += delta.signature;
+        // signature_delta may arrive in several chunks; expose the complete signature.
+        state.reasoningEncryptedContent = tracked.signature;
+      }
+    } else if (delta?.type === "text_delta" && typeof delta.text === "string") {
+      if (state.reasoningId && !state.reasoningDone) closeReasoning(state, emit);
+      emitTextContent(state, emit, chunk.index, delta.text);
+    } else if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
+      emitToolCall(state, emit, {
+        index: chunk.index,
+        function: { arguments: delta.partial_json },
+      });
+    }
+    return events;
+  }
+
+  if (chunk.type === "content_block_stop") {
+    if (state.reasoningId && !state.reasoningDone && state.reasoningIndex === chunk.index) {
+      closeReasoning(state, emit);
+    }
+    return events;
+  }
+
+  if (chunk.type === "message_delta") {
+    const usage = chunk.usage;
+    if (usage && typeof usage === "object") {
+      setClaudeResponsesUsage(state, usage);
+    }
+    if (chunk.delta?.stop_reason) {
+      state.finishReason = convertStopReason(chunk.delta.stop_reason);
+      flushClaudeResponsesThinking(state);
+      for (const index in state.msgItemAdded) closeMessage(state, emit, index);
+      closeReasoning(state, emit);
+      for (const index in state.funcCallIds) closeToolCall(state, emit, index);
+    }
+    return events;
+  }
+
+  // The terminal waits for message_stop: an error or forged frame after stop_reason must not
+  // follow a success event. A stream that ends cleanly without it completes in flushEvents().
+  if (chunk.type === "message_stop") {
+    flushClaudeResponsesThinking(state);
+    if (state.finishReason) sendCompleted(state, emit);
+  }
+
+  return events;
+}
+
 // Register both directions
 register(FORMATS.OPENAI, FORMATS.OPENAI_RESPONSES, null, openaiToOpenAIResponsesResponse);
 register(FORMATS.OPENAI_RESPONSES, FORMATS.OPENAI, null, openaiResponsesToOpenAIResponse);
+register(FORMATS.CLAUDE, FORMATS.OPENAI_RESPONSES, null, claudeToOpenAIResponsesResponse);
