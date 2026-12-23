@@ -21,7 +21,7 @@ terminal flags, not credentials or a URL exposed to clients.
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | OpenAI Chat                                      | The registered `https://api.openai.com/v1/chat/completions` endpoint                                                |
 | Anthropic Messages, including Claude connections | The registered `https://api.anthropic.com/v1/messages` endpoint                                                     |
-| Codex Responses                                  | The registered `https://chatgpt.com/backend-api/codex/responses` endpoint                                           |
+| Codex Responses                                  | The registered `https://chatgpt.com/backend-api/codex/responses` endpoint, or its `wss://` twin                     |
 | OpenRouter Chat                                  | The registered `https://openrouter.ai/api/v1/chat/completions` endpoint                                             |
 | Azure OpenAI / Foundry Responses                 | HTTPS resource hosts ending exactly in `.openai.azure.com` or `.services.ai.azure.com`, with `/openai/v1/responses` |
 | Azure Foundry Anthropic                          | HTTPS resource hosts ending exactly in `.services.ai.azure.com`, with `/anthropic/v1/messages`                      |
@@ -39,6 +39,10 @@ custom endpoints do not inherit this policy.
   A lifecycle that opened a block but produced no useful output remains guarded.
 - Responses requires a native completed response. An initial `response.created`
   followed by EOF cannot use the translator's synthetic stop as proof.
+- Codex is trusted only through authenticated execution of its registered Responses endpoint
+  (`https://chatgpt.com/backend-api/codex/responses`, or its `wss://` twin) with a native
+  `response.completed`. Generated or reasoning token counts never grant trust on their own, and
+  a custom base URL or a response without execution evidence keeps the empty-content guard.
 - Native errors take priority over normal terminals. Existing quota errors,
   missing-terminal handling, token-limit exemptions, reasoning output, and tool
   output retain their separate classification.
