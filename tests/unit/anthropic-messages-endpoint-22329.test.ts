@@ -124,12 +124,15 @@ test("Anthropic key validation probes the configured Messages endpoint", async (
     assert.equal(result.valid, true);
     assert.deepEqual(postUrls, ["https://gateway.example/v1/messages?deployment=blue&beta=false"]);
 
+    // The stock endpoint is authenticated through the free Models API (no generation), so no
+    // Messages POST goes out; only a custom base URL is probed on its own Messages endpoint.
     postUrls.length = 0;
-    await validateProviderApiKey({
+    const stock = await validateProviderApiKey({
       provider: "anthropic",
       apiKey: "sk-ant-test-key",
     });
-    assert.deepEqual(postUrls, [STOCK]);
+    assert.equal(stock.valid, true);
+    assert.deepEqual(postUrls, []);
   } finally {
     globalThis.fetch = originalFetch;
   }
