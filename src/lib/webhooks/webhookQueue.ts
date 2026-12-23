@@ -14,6 +14,7 @@ import { getEnabledWebhooks, getWebhook, type Webhook } from "../db/webhooks";
 import { getServerLifecyclePhase } from "../serverLifecycle";
 import { isOptInWebhookEvent, type WebhookEvent } from "./eventDescriptions";
 import { buildDiscordPayload } from "./integrations/discord";
+import { buildMsTeamsPayload } from "./integrations/msteams";
 import { buildSlackPayload } from "./integrations/slack";
 import { buildTelegramPayload, buildTelegramUrl } from "./integrations/telegram";
 import { decryptMetadata } from "./metadata";
@@ -87,6 +88,12 @@ function sendWebhook(
       return postQueuedWebhook(
         webhook.url,
         JSON.stringify(buildDiscordPayload(event, data)),
+        headers
+      );
+    case "msteams":
+      return postQueuedWebhook(
+        webhook.url,
+        JSON.stringify(buildMsTeamsPayload(event, data)),
         headers
       );
     case "telegram": {
