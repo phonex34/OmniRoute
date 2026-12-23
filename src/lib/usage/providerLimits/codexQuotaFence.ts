@@ -35,6 +35,8 @@ export type FetchedLimitsCache = {
   codexFence?: CodexConnectionFence | null;
   appServerBinding?: string;
   appServerAccountKey?: string;
+  /** Raw fetch was error-only (no quotas + message); merge may hide that. */
+  failed?: boolean;
 };
 export type PendingLimitsCacheEntry = {
   connectionId: string;
