@@ -205,6 +205,7 @@ beforeEach(() => {
         keyOptions: [{ id: "key", name: "Transfer key", teamId: "b", teamName: "Beta" }],
       });
     if (url.includes("/usage?")) return response({ report: usage });
+    if (url === "/api/teams/connections") return response({ teams: [], connections: [] });
     const id = url.split("/").pop()!;
     if (id === "a" && deferredA) return deferredA;
     return details[id] ? response(details[id]) : response({}, 404);
@@ -393,6 +394,13 @@ describe("real team costs components", () => {
     expect(document.body.querySelector('[role="alertdialog"]')).not.toBeNull();
     expect(document.body.textContent).toContain(en.teamCosts.forbidden);
     expect(writes()[0][0]).toBe("/api/teams/a/members?apiKeyId=member");
+  });
+  it("removal revokes the key's connection access only when the box is ticked", async () => {
+    await render();
+    await click("Remove");
+    await act(async () => control(en.teamConnections.revokeAccess).click());
+    await click("Confirm");
+    expect(writes()[0][0]).toBe("/api/teams/a/members?apiKeyId=member&access=revoke");
   });
   it("archived teams have no mutation controls", async () => {
     teams[0].status = "archived";
