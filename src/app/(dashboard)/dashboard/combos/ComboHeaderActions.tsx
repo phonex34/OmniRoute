@@ -7,6 +7,8 @@ import Button from "@/shared/components/Button";
 import { FileTrigger } from "@/shared/components/FileInput";
 import Modal from "@/shared/components/Modal";
 import { useNotificationStore } from "@/store/notificationStore";
+import AddAccountToCombosModal from "./AddAccountToCombosModal";
+import { getI18nOrFallback } from "./comboPageHelpers";
 
 type ImportMode = "merge" | "replace";
 
@@ -209,6 +211,7 @@ function ImportConfirmModal({
 export default function ComboHeaderActions({ onCreate, onImported }: ComboHeaderActionsProps) {
   const t = useTranslations("combos");
   const notify = useNotificationStore();
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
   const { pending, importing, clearPreview, handleFiles, rejectFiles, runImport } =
     useComboImport(onImported);
 
@@ -236,6 +239,19 @@ export default function ComboHeaderActions({ onCreate, onImported }: ComboHeader
           {t("importCombos")}
         </Button>
       </FileTrigger>
+      <Button
+        size="sm"
+        variant="secondary"
+        icon="person_add"
+        onClick={() => setAddAccountOpen(true)}
+      >
+        {getI18nOrFallback(t, "addAccountButton", "Add account to combos")}
+      </Button>
+      <AddAccountToCombosModal
+        isOpen={addAccountOpen}
+        onClose={() => setAddAccountOpen(false)}
+        onApplied={() => void onImported()}
+      />
       <Button icon="add" onClick={onCreate}>
         {t("createCombo")}
       </Button>

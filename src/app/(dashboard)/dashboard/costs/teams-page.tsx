@@ -12,6 +12,7 @@ import type { Team, Period } from "./teams/helpers";
 import TeamDetailPane, { Loading } from "./teams/TeamDetailPane";
 import TeamPicker from "./teams/TeamPicker";
 import TeamConfirmModal from "./teams/TeamConfirmModal";
+import TeamAccess from "./teams/TeamAccess";
 import TeamForm from "./teams/TeamForm";
 
 /** The URL owns selection. A valid archived deep link is visible until the user filters. */
@@ -151,6 +152,7 @@ export default function TeamCostsPage() {
               select("", true);
             }}
           />
+          <TeamAccess refreshToken={preliminary.list} blocked={blocked} />
           <TeamDetailPane
             detailError={data.detailError}
             loading={data.loading}

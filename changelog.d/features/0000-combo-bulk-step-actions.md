@@ -1,0 +1,2 @@
+- **feat(dashboard):** the combo editor can select several steps (checkbox, shift-click, or "same provider / model / account") and move them as a block, duplicate them for another account, change their account, or remove them.
+- **feat(dashboard):** "Add account to combos" on the Combos page, and on each connection of a provider, adds an account to many combos at once by copying the placement of an account that is already pinned in them, with a preview per combo.
