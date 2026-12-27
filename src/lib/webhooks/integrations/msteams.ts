@@ -27,10 +27,13 @@ const ADAPTIVE_CARD_VERSION = "1.5";
 // Cap free-form values so a single event can never approach the 28KB Teams limit.
 const MAX_VALUE_LEN = 512;
 
-// Hard caps on the usage.report card so a large fleet of accounts/windows can
-// never blow past Teams' 28KB payload limit; overflow is summarized as "+N more".
-const MAX_ACCOUNTS = 10;
+// Budget for the usage.report card so a large fleet of accounts/windows can
+// never blow past Teams' 28KB payload limit. Accounts render in full while the
+// serialized card fits FULL_DETAIL_BUDGET; later ones collapse to a one-line
+// summary (still listed), and only past CARD_BUDGET are they summarized as "+N".
 const MAX_WINDOWS_PER_ACCOUNT = 6;
+const FULL_DETAIL_BUDGET = 18_000;
+const CARD_BUDGET = 24_000;
 
 /** Adaptive Card container style per event (attention/warning/good/accent). */
 const EVENT_STYLES: Partial<Record<WebhookEvent, string>> = {
@@ -220,13 +223,39 @@ function buildUsageReportBody(data: Record<string, unknown>): AdaptiveCardElemen
     };
   };
 
-  const shownAccounts = accounts.slice(0, MAX_ACCOUNTS);
-  for (const acc of shownAccounts) {
+  // Teams limits the UTF-8 request body, so measure bytes, not UTF-16 units.
+  const byteSize = (el: unknown): number => Buffer.byteLength(JSON.stringify(el), "utf8") + 1;
+  let usedBytes = byteSize(body);
+  let omitted = 0;
+  for (const acc of accounts) {
     const prov = typeof acc.provider === "string" ? acc.provider.toUpperCase() : "?";
     const name =
       typeof acc.account === "string" && acc.account.trim() ? ` — ${truncate(acc.account)}` : "";
     const worst = numericOrNull(acc.worstRemainingPct);
     const dot = worst !== null ? remainingDot(worst) : "⚪";
+
+    // One compact line per account: used when out of detail budget or when the
+    // full container would not fit, so no account is silently hidden.
+    const pushSummary = (): void => {
+      const summary: AdaptiveCardElement = {
+        type: "TextBlock",
+        text: `${dot} **${prov}**${name}${worst !== null ? ` · ${Math.round(worst)}% left` : ""}`,
+        wrap: true,
+        spacing: "Small",
+      };
+      const size = byteSize(summary);
+      if (usedBytes + size > CARD_BUDGET) {
+        omitted += 1;
+        return;
+      }
+      body.push(summary);
+      usedBytes += size;
+    };
+
+    if (usedBytes >= FULL_DETAIL_BUDGET) {
+      pushSummary();
+      continue;
+    }
 
     const items: AdaptiveCardElement[] = [
       { type: "TextBlock", text: `${dot} **${prov}**${name}`, weight: "Bolder", wrap: true },
@@ -271,13 +300,25 @@ function buildUsageReportBody(data: Record<string, unknown>): AdaptiveCardElemen
 
     // Each account is its own bordered container so the sections are clearly
     // delineated (Container borders/rounded corners are Teams-supported).
-    body.push({ type: "Container", spacing: "Medium", separator: true, items });
+    const container: AdaptiveCardElement = {
+      type: "Container",
+      spacing: "Medium",
+      separator: true,
+      items,
+    };
+    const containerSize = byteSize(container);
+    if (usedBytes + containerSize > CARD_BUDGET) {
+      pushSummary();
+      continue;
+    }
+    body.push(container);
+    usedBytes += containerSize;
   }
 
-  if (accounts.length > MAX_ACCOUNTS) {
+  if (omitted > 0) {
     body.push({
       type: "TextBlock",
-      text: `+${accounts.length - MAX_ACCOUNTS} more account${accounts.length - MAX_ACCOUNTS === 1 ? "" : "s"} not shown`,
+      text: `+${omitted} more account${omitted === 1 ? "" : "s"} not shown`,
       isSubtle: true,
       wrap: true,
       spacing: "Medium",

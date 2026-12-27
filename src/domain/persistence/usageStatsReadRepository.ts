@@ -15,6 +15,11 @@ export interface CacheUsageTotals {
   totalInputTokens: number | null;
   totalCachedTokens: number | null;
   totalCacheCreationTokens: number | null;
+  /** Rows that read from cache. */
+  cacheReadRequests: number;
+  /** Rows whose cache-read counter was reported. */
+  requestsWithKnownCacheRead: number;
+  inputTokensWithKnownCacheRead: number;
   /** Rows with a cache read or cache write. */
   cachedRequests: number | null;
   /** At least one row carries estimated (not provider-reported) usage. */
@@ -32,6 +37,9 @@ export interface CacheUsageByProvider {
   inputTokens: number | null;
   cachedTokens: number | null;
   cacheCreationTokens: number | null;
+  cacheReadRequests: number;
+  requestsWithKnownCacheRead: number;
+  inputTokensWithKnownCacheRead: number;
   estimated: boolean;
   cachedTokensComplete: boolean;
   cacheCreationTokensComplete: boolean;
@@ -67,6 +75,9 @@ export interface CacheTrendBucket {
   inputTokens: number | null;
   cachedTokens: number | null;
   cacheCreationTokens: number | null;
+  cacheReadRequests: number;
+  requestsWithKnownCacheRead: number;
+  inputTokensWithKnownCacheRead: number;
   estimated: boolean;
   cachedTokensComplete: boolean;
   cacheCreationTokensComplete: boolean;

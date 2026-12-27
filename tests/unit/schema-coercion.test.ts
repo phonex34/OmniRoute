@@ -307,13 +307,13 @@ test("schema slots and property maps preserve booleans but replace placeholders"
   );
 });
 
-test("root unions keep earlier properties and merge required names only from allOf", () => {
+test("root unions keep earlier properties and combine shared requirements with allOf", () => {
   assert.deepStrictEqual(
     normalizeClaudeToolInputSchema({
       anyOf: [{ properties: { x: false }, required: ["x"] }],
       allOf: [{ properties: { x: true, y: {} }, required: ["y", "y"] }],
     }),
-    { type: "object", properties: { x: false, y: {} }, required: ["y"] }
+    { type: "object", properties: { x: false, y: {} }, required: ["x", "y"] }
   );
 });
 

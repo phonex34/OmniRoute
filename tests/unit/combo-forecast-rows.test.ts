@@ -51,6 +51,7 @@ test("forecast groups include both window boundaries and fall back to the step f
     requests: 2,
     successCount: 1,
     inputTokens: 20,
+    pricingInputTokens: 10,
     outputTokens: 8,
     cacheReadTokens: 6,
     cacheCreationTokens: 4,
