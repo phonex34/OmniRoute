@@ -168,7 +168,53 @@ test("buildMsTeamsPayload — usage.report stays well under the 28KB Teams limit
   const payload = buildMsTeamsPayload("usage.report", { intervalMinutes: 70, accounts });
   const serialized = JSON.stringify(payload);
   assert.ok(
-    serialized.length < 28_000,
-    `payload must stay under the 28KB Teams limit, got ${serialized.length}`
+    Buffer.byteLength(serialized, "utf8") < 28_000,
+    `payload must stay under the 28KB Teams limit, got ${Buffer.byteLength(serialized)}`
   );
+});
+
+test("buildMsTeamsPayload — usage.report lists every account of a mid-size fleet", () => {
+  const accounts = Array.from({ length: 14 }, (_, i) => ({
+    provider: "codex",
+    account: `acct-${i}@example.com`,
+    worstRemainingPct: 40,
+    windows: [{ name: "weekly", remainingPct: 40, unlimited: false }],
+  }));
+  const serialized = JSON.stringify(buildMsTeamsPayload("usage.report", { accounts }));
+  for (let i = 0; i < accounts.length; i++) {
+    assert.ok(serialized.includes(`acct-${i}@example.com`), `acct-${i} must be shown`);
+  }
+  assert.ok(!serialized.includes("not shown"));
+});
+
+test("buildMsTeamsPayload — usage.report keeps every account listed past the detail budget", () => {
+  const accounts = Array.from({ length: 30 }, (_, i) => ({
+    provider: "claude",
+    account: `acct-${i}@example.com`,
+    worstRemainingPct: 5,
+    windows: Array.from({ length: 6 }, (_, j) => ({
+      name: `w${j}`,
+      remainingPct: 10 + j,
+      unlimited: false,
+    })),
+  }));
+  const serialized = JSON.stringify(buildMsTeamsPayload("usage.report", { accounts }));
+  assert.ok(Buffer.byteLength(serialized, "utf8") < 28_000, `got ${serialized.length}`);
+  assert.ok(serialized.includes("acct-29@example.com"), "last account still listed (compact)");
+});
+
+test("buildMsTeamsPayload — usage.report stays under 28KB in UTF-8 bytes with multibyte data", () => {
+  const accounts = Array.from({ length: 20 }, () => ({
+    provider: "claude",
+    account: "界".repeat(500),
+    worstRemainingPct: 5,
+    windows: Array.from({ length: 8 }, (_, j) => ({
+      name: `w${j}`,
+      displayName: "界".repeat(500),
+      remainingPct: 10 + j,
+      unlimited: false,
+    })),
+  }));
+  const serialized = JSON.stringify(buildMsTeamsPayload("usage.report", { accounts }));
+  assert.ok(Buffer.byteLength(serialized, "utf8") < 28_000, `got ${Buffer.byteLength(serialized)}`);
 });

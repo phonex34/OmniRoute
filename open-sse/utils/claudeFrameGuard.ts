@@ -167,13 +167,24 @@ function payloadVerdict(
  * wherever it appears. The end of the connection decides whether the stream was cut. Ignored plain
  * text is reported as `text`, because right before a cut it is often the reason.
  */
-function judgeClaudeFrame(lines: string[], rawDataLines: string[]): ClaudeFrameVerdict {
-  const name = eventNames(lines).at(-1) ?? "";
+function judgeClaudeFrame(
+  lines: string[],
+  rawDataLines: string[],
+  hasStopReason: boolean
+): ClaudeFrameVerdict {
+  const names = eventNames(lines);
+  const name = names.at(-1) ?? "";
   if (rawDataLines.length === 0) {
     return name === "message_stop" ? INVALID : { kind: "pass", lines, data: [], payload: null };
   }
   const data = rawDataLines.filter((line) => line.trim() !== "[DONE]");
   const text = data.join("\n").trim();
+  // A relay can label an empty heartbeat as a delta. Never let it supply a
+  // missing terminal reason or conceal an error alongside the data field.
+  if (/^\{\s*\}$/.test(text) && !hasLooseLine(lines) && names.every((value) => value === name)) {
+    if (name === "message_stop" && !hasStopReason) return INVALID;
+    if (!isTurnEvent(name) || name === "content_block_delta") return IGNORE;
+  }
   const payload = parseObject(text);
   if (payload) return payloadVerdict(name, lines, data, payload);
   // Text with JSON in it, broken or not, is lost content. So is a turn event without a payload,
@@ -188,6 +199,7 @@ export function createClaudeTurnGuard(holdStop = false) {
   let stopped = false;
   let heldStop: string[] | null = null;
   let sawTurn = false;
+  let hasStopReason = false;
   let sawNoise = false;
   let textLast = false;
   /** Only extra frames arrived, or the turn was cut right after plain text. */
@@ -209,7 +221,7 @@ export function createClaudeTurnGuard(holdStop = false) {
     },
     /** The frame to send. Null when nothing of it goes out now. */
     accept(lines: string[], dataLines: string[]) {
-      const verdict = judgeClaudeFrame(lines, dataLines);
+      const verdict = judgeClaudeFrame(lines, dataLines, hasStopReason);
       if (verdict.kind === "invalid") {
         invalid = true;
         return null;
@@ -220,6 +232,13 @@ export function createClaudeTurnGuard(holdStop = false) {
         return null;
       }
       if (isClaudeTurnPayload(verdict.payload)) {
+        const payload = verdict.payload;
+        if (payload?.type === "message_delta" && isRecord(payload.delta)) {
+          const reason = payload.delta.stop_reason;
+          hasStopReason = typeof reason === "string" && reason.trim() !== "";
+        } else if (payload?.type !== "message_stop") {
+          hasStopReason = false;
+        }
         sawTurn = true;
         textLast = false;
       } else if (verdict.payload && typeof verdict.payload.type !== "string") {

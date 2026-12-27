@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { snapshotRowsToQuotas, mergeReportCacheEntry } from "../../src/lib/usage/providerLimits";
+import {
+  snapshotRowsToQuotas,
+  mergeReportCacheEntry,
+  isUsageReportProvider,
+} from "../../src/lib/usage/providerLimits";
+import { AI_PROVIDERS } from "../../src/shared/constants/providers";
+import { SEARCH_PROVIDERS } from "../../src/shared/constants/providers/search";
+import { WEB_COOKIE_PROVIDERS } from "../../src/shared/constants/providers/web-cookie";
 
 // Regression lock for the "Refresh now shows hours-old data" bug: the DB helper
 // getLatestQuotaSnapshotsForConnection runs rows through rowToCamel, so at
@@ -99,7 +106,7 @@ test("snapshotRowsToQuotas tracks the newest createdAt across rows", () => {
 // the live in-cycle fetch returned error-only (no quotas), the report must fall
 // back to the persisted cache or the snapshot rather than dropping the account.
 const good = (label: string) =>
-  ({ quotas: { "session (5h)": { remaining: 64 } }, message: null, fetchedAt: label } as never);
+  ({ quotas: { "session (5h)": { remaining: 64 } }, message: null, fetchedAt: label }) as never;
 const errorOnly = { quotas: null, message: "429", fetchedAt: "in-cycle" } as never;
 
 test("mergeReportCacheEntry prefers the in-cycle entry when it has quota windows", () => {
@@ -124,4 +131,40 @@ test("mergeReportCacheEntry keeps the error-only in-cycle entry only as a last r
 
 test("mergeReportCacheEntry returns undefined when there is nothing to report", () => {
   assert.equal(mergeReportCacheEntry(undefined, undefined, undefined), undefined);
+});
+
+test("isUsageReportProvider keeps LLM chat providers and drops search/web ones", () => {
+  for (const p of ["claude", "codex", "openrouter", "ollama-cloud", "glm"]) {
+    assert.equal(isUsageReportProvider(p), true, p);
+  }
+  const excluded = [
+    "tavily-search",
+    "tavily",
+    "firecrawl",
+    "exa-search",
+    "ollama-search",
+    "chatgpt-web",
+    "grok-web",
+    "jina-search",
+    // catalog aliases of web-cookie / search providers
+    "firefly",
+    "ha",
+    "cnl",
+    "fc",
+    "pql",
+  ];
+  for (const p of excluded) assert.equal(isUsageReportProvider(p), false, p);
+});
+
+test("isUsageReportProvider never excludes a catalog provider that is not search or web-cookie", () => {
+  // Jina reader/search ids are deliberate extra exclusions (web fetch, not chat).
+  const jinaExtras = new Set(["jina-ai", "jina-reader"]);
+  const dropped = Object.keys(AI_PROVIDERS).filter(
+    (id) =>
+      !(id in SEARCH_PROVIDERS) &&
+      !(id in WEB_COOKIE_PROVIDERS) &&
+      !jinaExtras.has(id) &&
+      !isUsageReportProvider(id)
+  );
+  assert.deepEqual(dropped, []);
 });

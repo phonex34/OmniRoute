@@ -591,7 +591,7 @@ function emitReasoningDelta(state, emit, text, isCharged = false) {
     });
     state.reasoningPartAdded = true;
   }
-  if (chargeRetained(state, text.length)) state.reasoningBuf += text;
+  if (isCharged || chargeRetained(state, text.length)) state.reasoningBuf += text;
   emit("response.reasoning_summary_text.delta", {
     type: "response.reasoning_summary_text.delta",
     item_id: state.reasoningId,
