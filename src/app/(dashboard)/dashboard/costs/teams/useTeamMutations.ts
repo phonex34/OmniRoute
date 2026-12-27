@@ -17,8 +17,17 @@ interface Options {
 
 type Perform = (url: string, method: string, body?: unknown) => Promise<boolean>;
 
-function runConfirmation(perform: Perform, operation: Confirmation): Promise<boolean> {
+/** What the keys leaving a team keep: the connections they have now, or none. */
+export type LeaveAccess = "keep" | "revoke";
+
+function runConfirmation(
+  perform: Perform,
+  operation: Confirmation,
+  access: LeaveAccess
+): Promise<boolean> {
   const url = `/api/teams/${operation.team.id}`;
+  // "keep" is the server default, so the request only says so when access is revoked.
+  const revoke = access === "revoke" ? "access=revoke" : "";
   if (operation.kind === "transfer") {
     return perform(url + "/members", "PUT", {
       apiKeyId: operation.key.id,
@@ -26,9 +35,12 @@ function runConfirmation(perform: Perform, operation: Confirmation): Promise<boo
     });
   }
   if (operation.kind === "remove") {
-    return perform(url + `/members?apiKeyId=${encodeURIComponent(operation.keyId)}`, "DELETE");
+    return perform(
+      url + `/members?apiKeyId=${encodeURIComponent(operation.keyId)}${revoke && "&" + revoke}`,
+      "DELETE"
+    );
   }
-  return perform(url, "DELETE");
+  return perform(url + (revoke && "?" + revoke), "DELETE");
 }
 
 function writeTeam(target: Team | null, payload: TeamPayload) {
@@ -131,10 +143,10 @@ export function useTeamMutations({ detail, reloadReads, select }: Options) {
       expectedTeamId: key.teamId,
     });
   }
-  async function confirm() {
+  async function confirm(access: LeaveAccess = "keep") {
     if (!confirmation || pending) return;
     const operation = confirmation;
-    if (await runConfirmation(perform, operation)) {
+    if (await runConfirmation(perform, operation, access)) {
       dialogs.dismissConfirmation();
       if (operation.kind === "archive") select("", true);
     }

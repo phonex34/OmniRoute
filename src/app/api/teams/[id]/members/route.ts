@@ -6,7 +6,9 @@ import {
   listTeamMembers,
   unassignApiKeyBillingTeam,
 } from "@/lib/db/teams";
-import { TeamMemberAssignmentSchema } from "@/shared/validation/schemas";
+import { revokeApiKeyConnections, syncTeamMemberKeys } from "@/lib/db/teamConnections";
+import { syncTeamMemberCombos } from "@/lib/db/teamCombos";
+import { TeamLeaveAccessSchema, TeamMemberAssignmentSchema } from "@/shared/validation/schemas";
 import { buildErrorBody } from "@omniroute/open-sse/utils/error";
 import { getAuditRequestContext, logAuditEvent } from "@/lib/compliance";
 
@@ -49,6 +51,9 @@ export async function PUT(request: Request, { params }: RouteParams): Promise<Re
       undefined,
       parsed.data.expectedTeamId
     );
+    // A team that manages connections or combos owns that list from the first request.
+    const sync = await syncTeamMemberKeys(id, assignment.apiKeyId);
+    const comboSync = await syncTeamMemberCombos(id, assignment.apiKeyId);
     const ctx = getAuditRequestContext(request);
     logAuditEvent({
       action: "team.key.assign",
@@ -58,7 +63,7 @@ export async function PUT(request: Request, { params }: RouteParams): Promise<Re
       ipAddress: ctx.ipAddress ?? undefined,
       requestId: ctx.requestId,
     });
-    return NextResponse.json({ assignment });
+    return NextResponse.json({ assignment, sync, comboSync });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to assign API key";
     const status = /not found/i.test(message)
@@ -77,10 +82,12 @@ export async function DELETE(request: Request, { params }: RouteParams): Promise
     const { id } = await params;
     if (!getTeam(id))
       return NextResponse.json(buildErrorBody(404, "Team not found"), { status: 404 });
-    const apiKeyId = new URL(request.url).searchParams.get("apiKeyId");
-    const parsed = TeamMemberAssignmentSchema.safeParse({ apiKeyId });
-    if (!parsed.success) {
-      return NextResponse.json(buildErrorBody(400, parsed.error.message), { status: 400 });
+    const query = new URL(request.url).searchParams;
+    const parsed = TeamMemberAssignmentSchema.safeParse({ apiKeyId: query.get("apiKeyId") });
+    const access = TeamLeaveAccessSchema.safeParse(query.get("access") ?? undefined);
+    if (!parsed.success || !access.success) {
+      const message = parsed.success ? "access must be keep or revoke" : parsed.error.message;
+      return NextResponse.json(buildErrorBody(400, message), { status: 400 });
     }
     const removed = unassignApiKeyBillingTeam(parsed.data.apiKeyId, undefined, id);
     if (!removed) {
@@ -88,12 +95,14 @@ export async function DELETE(request: Request, { params }: RouteParams): Promise
         status: 404,
       });
     }
+    // "keep" needs no write: the key already holds the list its team gave it.
+    if (access.data === "revoke") await revokeApiKeyConnections(parsed.data.apiKeyId);
     const ctx = getAuditRequestContext(request);
     logAuditEvent({
       action: "team.key.unassign",
       target: id,
       resourceType: "team",
-      details: { apiKeyId: parsed.data.apiKeyId },
+      details: { apiKeyId: parsed.data.apiKeyId, access: access.data },
       ipAddress: ctx.ipAddress ?? undefined,
       requestId: ctx.requestId,
     });
