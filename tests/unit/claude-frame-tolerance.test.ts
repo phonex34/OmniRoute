@@ -153,6 +153,7 @@ const TOLERATED: Record<string, string> = {
   "message_stop with an empty object": body + "event: message_stop\ndata: {}\n\n",
   "pings and text before the turn": "event: ping\ndata: {}\n\ndata: keep-alive\n\n" + complete,
   "an empty keepalive block": midStream("event: keepalive\ndata: {}\n\n"),
+  "empty relay delta between content frames": midStream("event: content_block_delta\ndata: {}\n\n"),
   "a keepalive block with text": midStream("event: keepalive\ndata: waiting\n\n"),
   "text in a frame with another name": midStream("event: heartbeat\ndata: alive\n\n"),
   "text in a frame named message": complete + "event: message\ndata: keep-alive\n\n",
@@ -285,6 +286,9 @@ const REJECTED: Record<string, string> = {
   "a stop forged across two data lines":
     body + 'event: ping\ndata: {"type":"message_stop"}\ndata: {}\n\n',
   "a message_stop without data": body + "event: message_stop\n\n",
+  "an empty stop before a terminal reason": start + text + "event: message_stop\ndata: {}\n\n",
+  "an empty stop with whitespace before a reason":
+    start + text + "event: message_stop\ndata: { }\n\n",
   "a message_stop that only carries [DONE]": body + "event: message_stop\n" + done,
   "a broken message_stop": body + 'event: message_stop\ndata: {"type":"message_stop"\n\n',
   "two payloads in one frame": body + 'data: {"type":"ping"}\ndata: {"type":"message_stop"}\n\n',
@@ -363,7 +367,7 @@ const LOST_CONTENT = [
   'event: content_block_delta\ndata: {"index":0,"text":"lost"}',
   'event: content_block_delta\ndata: {"index":0,"delta":"lost"}',
   'event: content_block_delta\ndata: {"index":0,"delta":{"text":"lost"}}',
-  "event: content_block_delta\ndata: {}",
+  'event: content_block_delta\ndata: {"index":0}',
   "event: content_block_start\ndata: {}",
   'event: content_block_stop\ndata: {"index":0,"delta":{"type":"text_delta","text":"lost"}}',
   'event: message_delta\ndata: {"text":"lost"}',
@@ -397,6 +401,11 @@ test("an accepted frame keeps the provider's own text, and only a changed one is
   ]);
   // The [DONE] line goes, the payload next to it stays as it came.
   assert.deepEqual(frame(blockStop, "data: [DONE]"), [blockStop, ""]);
-  assert.deepEqual(frame("event: ping", "data: {}"), ["event: ping", 'data: {"type":"ping"}', ""]);
+  assert.deepEqual(frame("event: ping", "data: {}"), []);
+  assert.deepEqual(frame("event: ping", 'data: {"id":"relay"}'), [
+    "event: ping",
+    'data: {"type":"ping"}',
+    "",
+  ]);
   assert.deepEqual(frame('data: {"type": "ping", "done": true}'), ['data: {"type":"ping"}', ""]);
 });
