@@ -750,23 +750,13 @@ export function normalizeClaudeToolInputSchema(schema: unknown): unknown {
   mergeClaudeRequired(required, requiredSeen, source.required);
 
   for (const keyword of CLAUDE_ROOT_UNION_KEYWORDS) {
-    if (!hasOwn(result, keyword)) continue;
-    const branches = result[keyword];
-    // Dropped even when malformed: the keyword itself is what Anthropic refuses.
-    delete result[keyword];
-    if (!Array.isArray(branches)) continue;
-
     // Requirements shared by every object-compatible branch of a disjunctive
     // keyword; `undefined` until the first such branch is seen.
     let sharedRequired: string[] | undefined;
 
-    for (const branch of branches) {
-      if (!isPlainObject(branch) || !claudeUnionBranchCanBeObject(branch)) continue;
-      if (isPlainObject(branch.properties)) {
-        for (const [name, propertySchema] of Object.entries(branch.properties)) {
-          if (!hasOwn(properties, name)) properties[name] = propertySchema;
-        }
-      }
+    for (const branch of takeRootUnionBranches(result, keyword)) {
+      if (!claudeUnionBranchCanBeObject(branch)) continue;
+      mergeClaudeProperties(properties, branch.properties);
       if (keyword === "allOf") {
         mergeClaudeRequired(required, requiredSeen, branch.required);
         continue;

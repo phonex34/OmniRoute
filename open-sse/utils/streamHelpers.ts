@@ -146,44 +146,6 @@ function extractSseDataLine(line: string): string | null {
 
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
-type ClaudeFrameVerdict =
-  { kind: "invalid" } | { kind: "ignore" } | { kind: "stop"; payload: SSEJsonPayload } | null;
-
-/**
- * Validate one native Claude frame against the shared SSE framing rules.
- * A named `event:` must agree with the payload `type`; an event with no data is
- * only legal when it is not a phantom `message_stop`. A lone `[DONE]` is the OpenAI
- * sentinel some gateways append: ignored after a valid `message_stop` (#24005),
- * invalid before one so a cut stream cannot pass as complete. A frame that also
- * carries an `event:` or a loose line (a bare error, #23768) is not a lone sentinel.
- * A relay keepalive whose whole data is `{}` carries nothing, so it is dropped
- * instead of failing the stream (forwarded as-is it crashes strict Anthropic clients).
- */
-function claudeFrameVerdict(
-  passthroughLines: string[],
-  dataLines: string[],
-  stopped: boolean
-): ClaudeFrameVerdict {
-  const named = passthroughLines.filter((line) => line.startsWith("event:"));
-  const event = named.length ? named[named.length - 1].slice(6).trim() : "";
-  const onlyControlLines = passthroughLines.every((line) => SSE_ID_RETRY_RE.test(line));
-  if (stopped && onlyControlLines && dataLines.join("\n").trim() === "[DONE]") {
-    return { kind: "ignore" };
-  }
-  if (dataLines.length === 1 && dataLines[0].trim() === "{}" && event !== "message_stop") {
-    return { kind: "ignore" };
-  }
-  const parsed = dataLines.length ? parseSSEDataLines(dataLines, { logWarning: false }) : null;
-  const badPayload =
-    dataLines.length > 0 &&
-    (!isRecord(parsed) ||
-      typeof parsed.type !== "string" ||
-      (event !== "" && event !== parsed.type));
-  const payloadlessStop = dataLines.length === 0 && event === "message_stop";
-  if (badPayload || payloadlessStop) return { kind: "invalid" };
-  return parsed?.type === "message_stop" ? { kind: "stop", payload: parsed } : null;
-}
-
 function partitionEventLines(eventLines: string[]) {
   const dataLines: string[] = [];
   const passthroughLines: string[] = [];
