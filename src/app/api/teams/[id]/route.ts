@@ -7,7 +7,8 @@ import {
   updateTeam,
   hasPartialRetainedTeamUsage,
 } from "@/lib/db/teams";
-import { TeamUpdateSchema } from "@/shared/validation/schemas";
+import { revokeApiKeyConnections } from "@/lib/db/teamConnections";
+import { TeamLeaveAccessSchema, TeamUpdateSchema } from "@/shared/validation/schemas";
 import { buildErrorBody } from "@omniroute/open-sse/utils/error";
 import { getAuditRequestContext, logAuditEvent } from "@/lib/compliance";
 
@@ -77,13 +78,25 @@ export async function DELETE(request: Request, { params }: RouteParams): Promise
   if (authError) return authError;
   try {
     const { id } = await params;
+    const access = TeamLeaveAccessSchema.safeParse(
+      new URL(request.url).searchParams.get("access") ?? undefined
+    );
+    if (!access.success) {
+      return NextResponse.json(buildErrorBody(400, "access must be keep or revoke"), {
+        status: 400,
+      });
+    }
+    // Archiving closes every binding, so the members are read before it.
+    const members = access.data === "revoke" ? listTeamMembers(id) : [];
     const team = archiveTeam(id);
     if (!team) return NextResponse.json(buildErrorBody(404, "Team not found"), { status: 404 });
+    for (const member of members) await revokeApiKeyConnections(member.apiKeyId);
     const ctx = getAuditRequestContext(request);
     logAuditEvent({
       action: "team.archive",
       target: team.id,
       resourceType: "team",
+      details: { access: access.data, keysRevoked: members.length },
       ipAddress: ctx.ipAddress ?? undefined,
       requestId: ctx.requestId,
     });
