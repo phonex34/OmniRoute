@@ -67,6 +67,8 @@ import {
   isExplicitClaudeQuota429Text,
 } from "@omniroute/open-sse/services/usage/claudeQuota.ts";
 import { getMachineId } from "@/shared/utils/machine";
+import { SEARCH_PROVIDERS } from "@/shared/constants/providers/search";
+import { WEB_COOKIE_PROVIDERS } from "@/shared/constants/providers/web-cookie";
 import { supportsProviderQuota } from "@/shared/utils/providerQuotaVisibility";
 import { mergeProviderLimitsCacheEntry, toProviderLimitsCacheEntry } from "./providerLimitsCache";
 import {
@@ -1882,12 +1884,32 @@ export interface UsageReportData {
   accounts: UsageReportAccountSummary[];
 }
 
+// Search/fetch and web-cookie providers carry quota too, but the periodic report
+// is about LLM chat accounts (claude, codex, openrouter, ...). Catalog ids and
+// catalog aliases are both excluded (connections can carry either, e.g.
+// "adobe-firefly" / "firefly"); the extra names are not catalog entries.
+const USAGE_REPORT_EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
+  ...Object.entries({ ...SEARCH_PROVIDERS, ...WEB_COOKIE_PROVIDERS }).flatMap(
+    ([id, def]: [string, { alias?: string }]) => (def.alias ? [id, def.alias] : [id])
+  ),
+  "tavily",
+  "jina",
+  "jina-ai",
+  "jina-search",
+  "jina-reader",
+]);
+
+export function isUsageReportProvider(provider: string): boolean {
+  return !USAGE_REPORT_EXCLUDED_PROVIDERS.has(provider);
+}
+
 function buildUsageReportData(
   connections: ProviderConnectionLike[],
   caches: Record<string, ProviderLimitsCacheEntry>
 ): UsageReportData {
   const accounts: UsageReportAccountSummary[] = [];
   for (const conn of connections) {
+    if (!isUsageReportProvider(conn.provider)) continue;
     const windows = windowsFromCache(caches[conn.id]);
     if (windows.length === 0) continue;
     const worst = windows.reduce<number | null>((min, w) => {
